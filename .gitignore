@@ -1,0 +1,19 @@
+# Logs
+*.log
+
+# Cache / temporales
+.cache/
+tmp/
+
+# VS Code (mantener solo launch.json compartido)
+.vscode/*
+!.vscode/launch.json
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Secretos locales por si acaso
+*.token
+.secrets
+.env

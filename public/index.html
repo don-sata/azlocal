@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Azure Monitor</title>
+  <style>
+    :root {
+      --bg: #0e1116;
+      --panel: #161b22;
+      --panel-2: #1c2230;
+      --border: #2a3140;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #4cc2ff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #f85149;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* ---------- cabecera ---------- */
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      background: var(--panel);
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .3px; }
+    header h1 span { color: var(--accent); }
+    .status { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+    /* ---------- barra de controles ---------- */
+    .controles {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 10px 24px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+    }
+    .controles label { font-size: 12px; color: var(--muted); }
+    select, button, input[type=text], textarea {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    select:hover, button:hover { border-color: var(--accent); }
+    button { cursor: pointer; }
+    button:disabled { opacity: .5; cursor: wait; }
+    button.primario { background: #1f6feb22; border-color: #1f6feb88; }
+    .crece { flex: 1; }
+    .meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+    /* ---------- layout ---------- */
+    main { padding: 20px 24px 60px; max-width: 1500px; margin: 0 auto; }
+    section.card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+    section.card > h2 {
+      margin: 0 0 12px 0;
+      font-size: 12px; text-transform: uppercase; letter-spacing: .8px;
+      color: var(--muted); font-weight: 600;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+
+    /* ---------- tarjetas KPI ---------- */
+    .kpi {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .kpi h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi .num { font-size: 26px; font-weight: 650; letter-spacing: -.5px; }
+    .kpi .unit { font-size: 12px; color: var(--muted); margin-left: 6px; }
+    .kpi dl { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; }
+    .kpi dl div { display: flex; gap: 6px; align-items: baseline; }
+    .kpi dt { font-size: 11px; color: var(--muted); }
+    .kpi dd { margin: 0; font-family: var(--mono); font-size: 12px; }
+    .kpi .nota { margin: 8px 0 0; font-size: 11px; color: var(--muted); line-height: 1.35; }
+    .bad { color: var(--err); }
+    .good { color: var(--ok); }
+    .warn { color: var(--warn); }
+
+    /* ---------- tablas ---------- */
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th {
+      text-align: left; font-weight: 600; font-size: 11px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .5px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap;
+    }
+    td { padding: 7px 8px; border-bottom: 1px solid #21283499; vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    td.n { font-family: var(--mono); text-align: right; white-space: nowrap; }
+    td.mono { font-family: var(--mono); }
+    .wrap { max-width: 520px; word-break: break-word; }
+    .tabla-scroll { overflow-x: auto; }
+
+    .badge {
+      display: inline-block; padding: 1px 7px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 600; letter-spacing: .3px; white-space: nowrap;
+      border: 1px solid;
+    }
+    .badge.request    { color: #d2a8ff; border-color: #d2a8ff55; background: #d2a8ff14; }
+    .badge.dependency { color: #4cc2ff; border-color: #4cc2ff55; background: #4cc2ff14; }
+    .badge.exception  { color: #ffa198; border-color: #ffa19855; background: #ffa19814; }
+
+    .copiar {
+      background: none; border: none; color: var(--muted);
+      font-family: var(--mono); font-size: 11px; padding: 0 4px; cursor: pointer;
+    }
+    .copiar:hover { color: var(--accent); }
+
+    /* ---------- estados ---------- */
+    .vacio { color: var(--muted); font-style: italic; padding: 10px 2px; }
+    .sano  { color: var(--ok); padding: 10px 2px; font-weight: 500; }
+    .error {
+      font-family: var(--mono); font-size: 12px; color: #ffb4b0;
+      background: #0b0e13; border: 1px solid var(--border); border-left: 3px solid var(--err);
+      border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word;
+    }
+    .cargando { color: var(--muted); }
+
+    /* ---------- sparkline ---------- */
+    .spark { width: 100%; height: 72px; display: block; }
+    .spark rect.ev { fill: #30363d; }
+    .spark rect.fa { fill: var(--err); }
+    .spark-pie { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+    .leyenda { display: flex; gap: 14px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    .leyenda i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+
+    /* ---------- ruido ---------- */
+    details.ruido { margin-top: 12px; }
+    details.ruido summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+    details.ruido summary:hover { color: var(--accent); }
+    details.ruido textarea { width: 100%; min-height: 90px; font-family: var(--mono); font-size: 12px; margin-top: 8px; resize: vertical; }
+    .ayuda { font-size: 11.5px; color: var(--muted); margin: 6px 0 0; line-height: 1.45; }
+
+    .result {
+      margin-top: 12px; font-family: var(--mono); font-size: 12px;
+      background: #0b0e13; border: 1px solid var(--border); border-radius: 6px;
+      padding: 12px; white-space: pre-wrap; word-break: break-word;
+      max-height: 260px; overflow: auto; min-height: 40px;
+    }
+    .result.ok  { border-left: 3px solid var(--ok); }
+    .result.err { border-left: 3px solid var(--err); color: #ffb4b0; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Azure <span>Monitor</span> · Salud y fallas</h1>
+    <div id="status" class="status">iniciando…</div>
+  </header>
+
+  <div class="controles">
+    <label for="sel-sub">Suscripción</label>
+    <select id="sel-sub"><option>cargando…</option></select>
+
+    <label for="sel-app">Recurso</label>
+    <select id="sel-app"><option>cargando…</option></select>
+
+    <label for="sel-rol">Rol</label>
+    <select id="sel-rol"><option value="">todos</option></select>
+
+    <label for="sel-rango">Rango</label>
+    <select id="sel-rango">
+      <option value="1h">última hora</option>
+      <option value="6h">últimas 6 h</option>
+      <option value="24h" selected>últimas 24 h</option>
+      <option value="7d">últimos 7 días</option>
+    </select>
+
+    <label for="sel-auto">Auto</label>
+    <select id="sel-auto">
+      <option value="0">apagado</option>
+      <option value="15">15 s</option>
+      <option value="30">30 s</option>
+      <option value="60">60 s</option>
+    </select>
+
+    <button id="btn-refrescar" class="primario">Actualizar</button>
+    <span class="crece"></span>
+    <span id="meta" class="meta"></span>
+    <a id="link-portal" class="meta" href="#" target="_blank" rel="noopener" hidden>abrir en el portal ↗</a>
+  </div>
+
+  <main>
+    <!-- ============ BANDA DE FALLAS ============ -->
+    <section class="card">
+      <h2>Fallas <span id="fallas-alcance" class="meta"></span></h2>
+
+      <div class="leyenda">
+        <span><i style="background:#30363d"></i>actividad total (incluye pollers de background)</span>
+        <span><i style="background:var(--err)"></i>fallas</span>
+      </div>
+      <div id="spark-cont"><p class="cargando">…</p></div>
+
+      <div id="fallas-cont" class="tabla-scroll" style="margin-top:12px"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Esta tabla nunca aplica el filtro de ruido: en esta app el poller de Service Bus
+        y las llamadas que fallan comparten el mismo nombre, así que filtrarlas aquí
+        escondería los errores.
+      </p>
+    </section>
+
+    <!-- ============ KPIs ============ -->
+    <section class="card">
+      <h2>Tráfico clasificado</h2>
+      <div id="kpis" class="grid-kpi"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Blazor Server mete tres cosas distintas en la tabla <code>requests</code>: páginas HTTP,
+        invocaciones del <code>ComponentHub</code> por SignalR y el websocket <code>/_blazor</code>,
+        que dura lo que dure la sesión. Se cuentan por separado; sumarlas da percentiles de
+        decenas de minutos. Los circuitos salen de <code>dependencies</code>, no de
+        <code>requests</code>: ahí es donde OpenTelemetry emite el ciclo de vida.
+      </p>
+    </section>
+
+    <!-- ============ PAGINAS ============ -->
+    <section class="card">
+      <h2>Páginas y endpoints</h2>
+      <div id="paginas-cont" class="tabla-scroll"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Este endpoint está expuesto a internet: buena parte del volumen suele ser escaneo de
+        bots (<code>/.env</code>, <code>/debug/…</code>, <code>/app_dev.php/…</code>) que responde
+        302 en menos de 1 ms. Por eso los percentiles de la tarjeta se calculan solo sobre 2xx.
+      </p>
+    </section>
+
+    <!-- ============ DEPENDENCIAS ============ -->
+    <section class="card">
+      <h2>Dependencias <span id="deps-alcance" class="meta"></span></h2>
+      <div id="deps-cont" class="tabla-scroll"><p class="cargando">Consultando…</p></div>
+
+      <details class="ruido">
+        <summary id="ruido-resumen">Reglas de ruido</summary>
+        <p class="ayuda">
+          Una regla por línea; coincide como <strong>subcadena</strong> del campo
+          <code>name</code> de la dependencia, así que <code>cola-salida</code> cubre tanto
+          <code>GET /cola-salida.dev</code> como <code>GET /prod.cola-salida</code>.
+          Solo afectan a esta tabla y a los conteos de volumen, nunca a la banda de fallas.
+        </p>
+        <textarea id="ruido-texto" spellcheck="false"></textarea>
+        <div style="margin-top:8px; display:flex; gap:8px;">
+          <button id="btn-ruido-guardar">Guardar y actualizar</button>
+          <button id="btn-ruido-reset">Restaurar por defecto</button>
+        </div>
+      </details>
+    </section>
+
+    <!-- ============ DIAGNOSTICO ============ -->
+    <section class="card">
+      <h2>Diagnóstico</h2>
+      <details>
+        <summary style="cursor:pointer; color:var(--muted); font-size:12px">Pruebas de conexión</summary>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; margin-top:12px">
+          <div>
+            <button id="btn-health">Probar sesión de Azure</button>
+            <div id="out-health" class="result">Aún sin probar.</div>
+          </div>
+          <div>
+            <button id="btn-token">Probar token de App Insights</button>
+            <div id="out-token" class="result">Aún sin probar.</div>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <script>
+  (() => {
+    'use strict';
+
+    const $ = (id) => document.getElementById(id);
+
+    // Reglas de ruido por defecto. Coinciden como SUBCADENA del name de la
+    // dependencia; agrega desde la UI las de los pollers de tu propia app.
+    const RUIDO_DEFECTO = [
+      'ServiceBusAdministrationClient.GetQueueRuntimeProperties'
+    ];
+
+    const CLAVE = 'monitor.estado.v2';
+    const estado = Object.assign(
+      { sub: '', app: '', rol: '', rango: '24h', auto: '0', ruido: RUIDO_DEFECTO.slice() },
+      leerEstado()
+    );
+    let subs = [];
+    let apps = [];
+    let cargando = false;
+    let timerAuto = null;
+    let ultimaCarga = null;
+
+    function leerEstado() {
+      try { return JSON.parse(localStorage.getItem(CLAVE)) || {}; } catch { return {}; }
+    }
+    function guardarEstado() {
+      try { localStorage.setItem(CLAVE, JSON.stringify(estado)); } catch { /* modo privado */ }
+    }
+
+    /* ---------------- formato ---------------- */
+    const nf = new Intl.NumberFormat('es');
+    const esc = (s) => String(s ?? '').replace(/[&<>"]/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const num = (v) => (v === null || v === undefined || v === '') ? '—' : nf.format(v);
+
+    function dur(v) {
+      if (v === null || v === undefined || v === '') return '—';
+      const n = Number(v);
+      if (!isFinite(n)) return '—';
+      if (n < 1000) return nf.format(Math.round(n * 10) / 10) + ' ms';
+      if (n < 60000) return nf.format(Math.round(n / 100) / 10) + ' s';
+      return nf.format(Math.round(n / 6000) / 10) + ' min';
+    }
+    function hora(iso) {
+      const d = new Date(iso);
+      return isNaN(d) ? '—' : d.toLocaleString('es', { dateStyle: 'short', timeStyle: 'medium' });
+    }
+    function hace(iso) {
+      const t = new Date(iso).getTime();
+      if (isNaN(t)) return '';
+      const s = (Date.now() - t) / 1000;
+      if (s < 60)    return 'hace ' + Math.round(s) + ' s';
+      if (s < 3600)  return 'hace ' + Math.round(s / 60) + ' min';
+      if (s < 86400) return 'hace ' + Math.round(s / 3600) + ' h';
+      return 'hace ' + Math.round(s / 86400) + ' d';
+    }
+    const pct = (parte, total) => (!total) ? '0%' : nf.format(Math.round((parte / total) * 1000) / 10) + '%';
+
+    /* ---------------- lectura del batch ----------------
+       Las respuestas del endpoint batch vuelven DESORDENADAS:
+       siempre se mapea por 'id', nunca por posición. */
+    function tablaDe(batch, id) {
+      const r = (batch && batch.responses || []).find((x) => x.id === id);
+      if (!r) return { error: 'la consulta "' + id + '" no volvió en el batch' };
+      if (r.status !== 200) return { error: mensajeError(r.body) };
+      const t = ((r.body && r.body.tables) || [])[0];
+      if (!t) return { error: 'respuesta sin tabla' };
+      const cols = t.columns.map((c) => c.name);
+      const filas = (t.rows || []).map((row) => {
+        const o = {};
+        cols.forEach((c, i) => { o[c] = row[i]; });
+        return o;
+      });
+      return { cols, filas };
+    }
+    function mensajeError(body) {
+      let e = body && body.error;
+      if (!e) return 'error desconocido';
+      let msg = e.message || 'error';
+      while (e.innererror) { e = e.innererror; if (e.message) msg = e.message; }
+      return msg;
+    }
+    const pintaError = (el, msg) => { el.innerHTML = '<div class="error">' + esc(msg) + '</div>'; };
+
+    /* ---------------- sparkline ---------------- */
+    function sparkline(filas) {
+      if (!filas.length) return '<p class="vacio">Sin telemetría en el período.</p>';
+      const W = 1000, H = 72;
+      const maxEv = Math.max(1, ...filas.map((f) => f.eventos || 0));
+      const maxFa = Math.max(1, ...filas.map((f) => f.fallas || 0));
+      const bw = W / filas.length;
+      let ev = '', fa = '';
+      filas.forEach((f, i) => {
+        const x = (i * bw).toFixed(2);
+        const w = Math.max(bw - 1, 0.6).toFixed(2);
+        const hEv = ((f.eventos || 0) / maxEv) * H;
+        const tip = hora(f.timestamp) + ' · ' + num(f.eventos) + ' eventos · ' + num(f.fallas) + ' fallas';
+        ev += '<rect class="ev" x="' + x + '" y="' + (H - hEv).toFixed(2) + '" width="' + w +
+              '" height="' + hEv.toFixed(2) + '"><title>' + esc(tip) + '</title></rect>';
+        if (f.fallas > 0) {
+          const hFa = Math.max(4, (f.fallas / maxFa) * H);
+          fa += '<rect class="fa" x="' + x + '" y="' + (H - hFa).toFixed(2) + '" width="' + w +
+                '" height="' + hFa.toFixed(2) + '"><title>' + esc(tip) + '</title></rect>';
+        }
+      });
+      return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+             ev + fa + '</svg>' +
+             '<div class="spark-pie"><span>' + esc(hora(filas[0].timestamp)) + '</span>' +
+             '<span>pico: ' + num(maxEv) + ' eventos · ' + num(maxFa) + ' fallas por bin</span>' +
+             '<span>' + esc(hora(filas[filas.length - 1].timestamp)) + '</span></div>';
+    }
+
+    /* ---------------- render: fallas ---------------- */
+    function renderFallas(batch) {
+      const cont = $('fallas-cont');
+      const t = tablaDe(batch, 'fallas');
+      if (t.error) { pintaError(cont, t.error); $('fallas-alcance').textContent = ''; return; }
+
+      const total = t.filas.reduce((a, f) => a + (f.veces || 0), 0);
+      $('fallas-alcance').textContent = total
+        ? total.toLocaleString('es') + ' en ' + t.filas.length + ' firmas distintas'
+        : '';
+
+      if (!t.filas.length) {
+        cont.innerHTML = '<p class="sano">✓ Sin fallas en el período.</p>';
+        return;
+      }
+      const filas = t.filas.map((f) => (
+        '<tr>' +
+        '<td><span class="badge ' + esc(f.origen) + '">' + esc(f.origen) + '</span></td>' +
+        '<td class="mono wrap">' + esc(f.operacion) + '</td>' +
+        '<td class="wrap">' + esc(f.detalle) + '</td>' +
+        '<td class="mono" style="color:var(--muted)">' + esc(f.rol) + '</td>' +
+        '<td class="n bad">' + num(f.veces) + '</td>' +
+        '<td class="n" title="' + esc(hora(f.ultima)) + '">' + esc(hace(f.ultima)) + '</td>' +
+        '<td class="n"><button class="copiar" data-id="' + esc(f.ejemplo) + '" ' +
+            'title="copiar operation_Id de ejemplo">' + esc(String(f.ejemplo || '').slice(0, 8)) + '⧉</button></td>' +
+        '</tr>'
+      )).join('');
+
+      cont.innerHTML =
+        '<table><thead><tr>' +
+        '<th>Origen</th><th>Operación</th><th>Detalle</th><th>Rol</th>' +
+        '<th style="text-align:right">Veces</th><th style="text-align:right">Última</th>' +
+        '<th style="text-align:right">op_Id</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>';
+
+      cont.querySelectorAll('.copiar').forEach((b) => {
+        b.addEventListener('click', () => {
+          navigator.clipboard.writeText(b.dataset.id).then(() => {
+            const antes = b.textContent;
+            b.textContent = 'copiado';
+            setTimeout(() => { b.textContent = antes; }, 1200);
+          });
+        });
+      });
+    }
+
+    /* ---------------- render: KPIs ---------------- */
+    function tarjeta(titulo, valor, unidad, subs, nota) {
+      const dl = subs.map((s) => '<div><dt>' + esc(s[0]) + '</dt><dd class="' + (s[2] || '') + '">' +
+                                s[1] + '</dd></div>').join('');
+      return '<article class="kpi"><h3>' + esc(titulo) + '</h3>' +
+             '<div><span class="num">' + valor + '</span><span class="unit">' + esc(unidad) + '</span></div>' +
+             '<dl>' + dl + '</dl>' +
+             (nota ? '<p class="nota">' + nota + '</p>' : '') +
+             '</article>';
+    }
+
+    function renderKpis(batch) {
+      const cont = $('kpis');
+      const http = tablaDe(batch, 'kpi_http');
+      const bl   = tablaDe(batch, 'kpi_blazor');
+      const ci   = tablaDe(batch, 'circuitos');
+      const rd   = tablaDe(batch, 'ruido');
+
+      const errs = [http, bl, ci, rd].filter((t) => t.error);
+      if (errs.length === 4) { pintaError(cont, errs[0].error); return; }
+
+      let html = '';
+
+      if (http.error) {
+        html += '<article class="kpi"><h3>Páginas HTTP</h3><div class="error">' + esc(http.error) + '</div></article>';
+      } else {
+        const h = http.filas[0] || {};
+        html += tarjeta('Páginas HTTP', num(h.paginas), 'peticiones', [
+          ['2xx', num(h.ok2xx), 'good'],
+          ['3xx', num(h.redir)],
+          ['4xx', num(h.err4xx), h.err4xx > 0 ? 'bad' : ''],
+          ['5xx', num(h.err5xx), h.err5xx > 0 ? 'bad' : ''],
+          ['p50', dur(h.p50)],
+          ['p95', dur(h.p95)]
+        ], 'Percentiles solo sobre 2xx. Excluye ' + num(h.estaticos) +
+           ' estáticos, <code>/_blazor</code> y el ComponentHub.');
+      }
+
+      if (bl.error) {
+        html += '<article class="kpi"><h3>Interacciones Blazor</h3><div class="error">' + esc(bl.error) + '</div></article>';
+      } else {
+        const b = bl.filas[0] || {};
+        html += tarjeta('Interacciones Blazor', num(b.eventos), 'eventos', [
+          ['fallas', num(b.fallas), b.fallas > 0 ? 'bad' : 'good'],
+          ['tasa', pct(b.fallas, b.eventos), b.fallas > 0 ? 'bad' : ''],
+          ['p95', dur(b.p95)]
+        ], 'Métodos del <code>ComponentHub</code> sobre SignalR: clicks, inputs, renders.');
+      }
+
+      if (ci.error) {
+        html += '<article class="kpi"><h3>Circuitos</h3><div class="error">' + esc(ci.error) + '</div></article>';
+      } else {
+        const c = ci.filas[0] || {};
+        const vivos = (c.conexiones || 0) - (c.desconexiones || 0);
+        html += tarjeta('Circuitos', num(c.conexiones), 'abiertos', [
+          ['cerrados', num(c.desconexiones)],
+          ['sin cerrar', num(Math.max(0, vivos)), vivos > 0 ? 'warn' : 'good'],
+          ['spans', num(c.spans)]
+        ], 'Sesiones Blazor Server. Los que quedan sin cerrar están vivos ahora o se cayeron sin cierre limpio.');
+      }
+
+      if (rd.error) {
+        html += '<article class="kpi"><h3>Dependencias</h3><div class="error">' + esc(rd.error) + '</div></article>';
+      } else {
+        const r = rd.filas[0] || {};
+        const visibles = (r.total || 0) - (r.ocultas || 0);
+        html += tarjeta('Dependencias', num(visibles), 'llamadas', [
+          ['ocultas por ruido', num(r.ocultas)],
+          ['total crudo', num(r.total)]
+        ], (r.ocultas ? '<span style="color:var(--warn)">' + pct(r.ocultas, r.total) +
+            ' del volumen es ruido filtrado.</span>' : 'Sin reglas de ruido aplicadas.'));
+      }
+
+      cont.innerHTML = html;
+    }
+
+    /* ---------------- render: dependencias ---------------- */
+    function renderDeps(batch) {
+      const cont = $('deps-cont');
+      const t = tablaDe(batch, 'deps');
+      if (t.error) { pintaError(cont, t.error); return; }
+      if (!t.filas.length) { cont.innerHTML = '<p class="vacio">Sin dependencias en el período.</p>'; return; }
+
+      const filas = t.filas.map((f) => (
+        '<tr>' +
+        '<td class="mono" style="color:var(--muted)">' + esc(f.type) + '</td>' +
+        '<td class="mono wrap">' + esc(f.target) + '</td>' +
+        '<td class="wrap">' + esc(f.name) + '</td>' +
+        '<td class="n">' + num(f.llamadas) + '</td>' +
+        '<td class="n ' + (f.fallas > 0 ? 'bad' : '') + '">' + num(f.fallas) + '</td>' +
+        '<td class="n">' + dur(f.p95) + '</td>' +
+        '<td class="n" title="' + esc(hora(f.ultima)) + '">' + esc(hace(f.ultima)) + '</td>' +
+        '</tr>'
+      )).join('');
+
+      cont.innerHTML =
+        '<table><thead><tr>' +
+        '<th>Tipo</th><th>Destino</th><th>Operación</th>' +
+        '<th style="text-align:right">Llamadas</th><th style="text-align:right">Fallas</th>' +
+        '<th style="text-align:right">p95</th><th style="text-align:right">Última</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>';
+    }
+
+    /* ---------------- render: paginas ---------------- */
+    function renderPaginas(batch) {
+      const cont = $('paginas-cont');
+      const t = tablaDe(batch, 'paginas');
+      if (t.error) { pintaError(cont, t.error); return; }
+      if (!t.filas.length) { cont.innerHTML = '<p class="vacio">Sin peticiones HTTP en el período.</p>'; return; }
+
+      const filas = t.filas.map((f) => {
+        const cod = String(f.resultCode || '');
+        const clase = cod.startsWith('2') ? 'good' : (cod.startsWith('4') || cod.startsWith('5')) ? 'bad' : '';
+        return '<tr>' +
+          '<td class="mono wrap">' + esc(f.name) + '</td>' +
+          '<td class="n ' + clase + '">' + esc(cod) + '</td>' +
+          '<td class="n">' + num(f.n) + '</td>' +
+          '<td class="n">' + dur(f.p95) + '</td>' +
+          '<td class="n" title="' + esc(hora(f.ultima)) + '">' + esc(hace(f.ultima)) + '</td>' +
+          '</tr>';
+      }).join('');
+
+      cont.innerHTML =
+        '<table><thead><tr>' +
+        '<th>Ruta</th><th style="text-align:right">Código</th>' +
+        '<th style="text-align:right">Veces</th><th style="text-align:right">p95</th>' +
+        '<th style="text-align:right">Última</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>';
+    }
+
+    /* ---------------- render: roles ---------------- */
+    function renderRoles(batch) {
+      const t = tablaDe(batch, 'roles');
+      if (t.error) return;
+      const sel = $('sel-rol');
+      const actual = estado.rol;
+      const nombres = t.filas.map((f) => f.rol).filter(Boolean);
+      if (!nombres.length) return;
+      sel.innerHTML = '<option value="">todos los roles</option>' +
+        nombres.map((r) => '<option value="' + esc(r) + '"' + (r === actual ? ' selected' : '') +
+                           '>' + esc(r) + '</option>').join('');
+      sel.value = actual;
+    }
+
+    /* ---------------- carga ---------------- */
+    async function refrescar() {
+      if (cargando || !estado.app) return;
+      cargando = true;
+      $('btn-refrescar').disabled = true;
+      $('meta').textContent = 'consultando…';
+
+      const q = new URLSearchParams({ app: estado.app, rango: estado.rango });
+      if (estado.rol) q.set('rol', estado.rol);
+      if (estado.ruido.length) q.set('ruido', estado.ruido.join('|'));
+
+      try {
+        const r = await fetch('/api/ai/overview?' + q.toString());
+        const d = await r.json();
+        if (!d.ok) {
+          const msg = d.error + (d.hint ? '\n\n' + d.hint : '');
+          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => pintaError($(id),msg));
+          $('spark-cont').innerHTML = '';
+          $('meta').textContent = 'error';
+          return;
+        }
+        const b = d.batch;
+        renderFallas(b);
+        renderKpis(b);
+        renderPaginas(b);
+        renderDeps(b);
+        renderRoles(b);
+
+        const serie = tablaDe(b, 'serie');
+        $('spark-cont').innerHTML = serie.error
+          ? '<div class="error">' + esc(serie.error) + '</div>'
+          : sparkline(serie.filas);
+
+        ultimaCarga = Date.now();
+        $('deps-alcance').textContent = d.ruidoReglas
+          ? '· ' + d.ruidoReglas + ' regla(s) de ruido aplicadas'
+          : '· sin filtro de ruido';
+        tickMeta(d.ms);
+      } catch (e) {
+        ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => pintaError($(id),'Error de red: ' + e.message));
+        $('meta').textContent = 'sin conexión con el servidor';
+      } finally {
+        cargando = false;
+        $('btn-refrescar').disabled = false;
+      }
+    }
+
+    let ultimoMs = null;
+    function tickMeta(ms) {
+      if (ms !== undefined) ultimoMs = ms;
+      if (!ultimaCarga) return;
+      const seg = Math.round((Date.now() - ultimaCarga) / 1000);
+      $('meta').textContent = 'Azure respondió en ' + num(ultimoMs) + ' ms · actualizado hace ' + seg + ' s';
+    }
+    setInterval(() => { if (!cargando) tickMeta(); }, 1000);
+
+    async function cargarSubs() {
+      const sel = $('sel-sub');
+      try {
+        const d = await (await fetch('/api/ai/subs')).json();
+        if (!d.ok) { sel.innerHTML = '<option>error</option>'; return; }
+        subs = Array.isArray(d.subs) ? d.subs : [d.subs];
+        if (!subs.length) { sel.innerHTML = '<option>sin suscripciones</option>'; return; }
+
+        if (!subs.some((s) => s.subId === estado.sub)) {
+          const activa = subs.find((s) => s.activa) || subs[0];
+          estado.sub = activa.subId;
+        }
+        sel.innerHTML = subs.map((s) =>
+          '<option value="' + esc(s.subId) + '"' + (s.subId === estado.sub ? ' selected' : '') +
+          '>' + esc(s.nombre) + (s.activa ? ' ·' : '') + '</option>').join('');
+        sel.value = estado.sub;
+      } catch {
+        sel.innerHTML = '<option>sin servidor</option>';
+      }
+    }
+
+    async function cargarApps() {
+      const sel = $('sel-app');
+      sel.innerHTML = '<option>cargando…</option>';
+      try {
+        const q = estado.sub ? '?sub=' + encodeURIComponent(estado.sub) : '';
+        const r = await fetch('/api/ai/apps' + q);
+        const d = await r.json();
+        if (!d.ok) {
+          sel.innerHTML = '<option>error</option>';
+          pintaError($('kpis'), d.error + (d.hint ? '\n\n' + d.hint : ''));
+          return false;
+        }
+        apps = Array.isArray(d.apps) ? d.apps : [d.apps];
+        apps = apps.filter(Boolean);
+        if (!apps.length) {
+          sel.innerHTML = '<option>sin recursos</option>';
+          estado.app = '';
+          $('link-portal').hidden = true;
+          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => {
+            $(id).innerHTML = '<p class="vacio">Esta suscripción no tiene recursos de Application Insights.</p>';
+          });
+          $('spark-cont').innerHTML = '';
+          return false;
+        }
+
+        if (!apps.some((a) => a.appId === estado.app)) estado.app = apps[0].appId;
+        sel.innerHTML = apps.map((a) =>
+          '<option value="' + esc(a.appId) + '"' + (a.appId === estado.app ? ' selected' : '') +
+          '>' + esc(a.nombre) + '</option>').join('');
+        sel.value = estado.app;
+        actualizarLinkPortal();
+        return true;
+      } catch (e) {
+        sel.innerHTML = '<option>sin servidor</option>';
+        return false;
+      }
+    }
+
+    function actualizarLinkPortal() {
+      const a = apps.find((x) => x.appId === estado.app);
+      const link = $('link-portal');
+      if (a && a.armId) {
+        link.href = 'https://portal.azure.com/#@/resource' + a.armId + '/overview';
+        link.hidden = false;
+      } else {
+        link.hidden = true;
+      }
+    }
+
+    function programarAuto() {
+      if (timerAuto) { clearInterval(timerAuto); timerAuto = null; }
+      const seg = parseInt(estado.auto, 10);
+      if (seg > 0) timerAuto = setInterval(refrescar, seg * 1000);
+    }
+
+    /* ---------------- eventos ---------------- */
+    $('sel-sub').addEventListener('change', async (e) => {
+      estado.sub = e.target.value;
+      estado.app = '';
+      estado.rol = '';
+      $('sel-rol').innerHTML = '<option value="">todos los roles</option>';
+      guardarEstado();
+      if (await cargarApps()) refrescar();
+    });
+    $('sel-app').addEventListener('change', (e) => {
+      estado.app = e.target.value; guardarEstado(); actualizarLinkPortal(); refrescar();
+    });
+    $('sel-rol').addEventListener('change', (e) => {
+      estado.rol = e.target.value; guardarEstado(); refrescar();
+    });
+    $('sel-rango').addEventListener('change', (e) => {
+      estado.rango = e.target.value; guardarEstado(); refrescar();
+    });
+    $('sel-auto').addEventListener('change', (e) => {
+      estado.auto = e.target.value; guardarEstado(); programarAuto();
+    });
+    $('btn-refrescar').addEventListener('click', refrescar);
+
+    $('btn-ruido-guardar').addEventListener('click', () => {
+      estado.ruido = $('ruido-texto').value.split('\n').map((s) => s.trim()).filter(Boolean);
+      guardarEstado(); pintarRuido(); refrescar();
+    });
+    $('btn-ruido-reset').addEventListener('click', () => {
+      estado.ruido = RUIDO_DEFECTO.slice();
+      guardarEstado(); pintarRuido(); refrescar();
+    });
+    function pintarRuido() {
+      $('ruido-texto').value = estado.ruido.join('\n');
+      $('ruido-resumen').textContent = 'Reglas de ruido (' + estado.ruido.length + ')';
+    }
+
+    /* ---------------- diagnóstico ---------------- */
+    async function callApi(path, outEl) {
+      outEl.className = 'result';
+      outEl.textContent = 'Consultando…';
+      try {
+        const r = await fetch(path);
+        const data = await r.json();
+        outEl.classList.add(data.ok ? 'ok' : 'err');
+        outEl.textContent = JSON.stringify(data, null, 2);
+        return data;
+      } catch (e) {
+        outEl.classList.add('err');
+        outEl.textContent = 'Error de red: ' + e.message;
+      }
+    }
+    $('btn-health').addEventListener('click', async (ev) => {
+      ev.target.disabled = true; await callApi('/api/health', $('out-health')); ev.target.disabled = false;
+    });
+    $('btn-token').addEventListener('click', async (ev) => {
+      ev.target.disabled = true; await callApi('/api/token-test', $('out-token')); ev.target.disabled = false;
+    });
+
+    /* ---------------- arranque ---------------- */
+    (async () => {
+      $('sel-rango').value = estado.rango;
+      $('sel-auto').value  = estado.auto;
+      pintarRuido();
+      programarAuto();
+
+      const status = $('status');
+      try {
+        const d = await (await fetch('/api/health')).json();
+        status.textContent = d.ok ? d.azure.subscription + ' · ' + d.azure.user : 'server ok · sin sesión az';
+        status.style.color = d.ok ? 'var(--ok)' : 'var(--err)';
+      } catch {
+        status.textContent = 'server no responde';
+        status.style.color = 'var(--err)';
+      }
+
+      await cargarSubs();
+      if (await cargarApps()) refrescar();
+    })();
+  })();
+  </script>
+</body>
+</html>

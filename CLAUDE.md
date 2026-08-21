@@ -1,0 +1,97 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Qué es
+
+Dashboard local para consultar Azure (Application Insights y, más adelante, App Service / App Service Plan) sin abrir el portal. Todo corre en la máquina del usuario: un servidor HTTP escrito en PowerShell puro sirve una SPA de un solo archivo y expone endpoints `/api/*` que envuelven llamadas a la CLI de Azure.
+
+**Sin dependencias, sin build, sin gestor de paquetes, sin suite de tests.** No hay `npm install`, ni compilación, ni linter configurado. El único requisito externo es la CLI `az` con sesión activa.
+
+## Comandos
+
+```powershell
+.\server.ps1              # levantar en http://localhost:8080/
+.\server.ps1 -Port 9000   # puerto alternativo
+.\start-monitor.bat       # doble clic: levanta y abre el navegador
+.\start-monitor.bat 9000  # con puerto
+az login                  # requisito previo: sin esto todos los endpoints devuelven ok:false
+```
+
+En VS Code, F5 usa `.vscode/launch.json` (extensión de PowerShell).
+
+Si el listener falla por permisos, una sola vez como administrador:
+
+```powershell
+netsh http add urlacl url=http://localhost:8080/ user=$env:USERNAME
+```
+
+No hay hot reload: **cualquier cambio en `server.ps1` exige reiniciar el proceso**. Los cambios en `public/index.html` solo necesitan refrescar el navegador.
+
+## Arquitectura
+
+Tres piezas y nada más: [server.ps1](server.ps1) (servidor + rutas), [public/index.html](public/index.html) (UI completa, CSS y JS inline) y la CLI `az` como capa de autenticación.
+
+### El loop es de un solo hilo
+
+`$listener.GetContext()` bloquea y las peticiones se atienden **una por una**. Un `az` lento congela el dashboard entero mientras dura. Tenlo presente antes de agregar endpoints que hagan varias llamadas encadenadas a Azure; si en algún momento hace falta concurrencia, hay que rediseñar el loop (runspaces o `GetContextAsync`), no parchear el handler.
+
+### Routing
+
+`$routes` es un hashtable de **coincidencia exacta** de path a scriptblock, construido con la sintaxis `${function:Handle-X}`. Consecuencias prácticas:
+
+- Las funciones `Handle-*` deben estar definidas **antes** del hashtable; `${function:...}` captura el valor en ese momento.
+- No hay rutas con parámetros ni prefijos. `/api/foo/123` no matchea `/api/foo`.
+- Todo path que no esté en `$routes` cae a `Serve-Static` sobre `public/`.
+
+Para un endpoint nuevo: función `Handle-MiEndpoint` que reciba `$context` y responda con `Send-Json`, más su entrada en `$routes`.
+
+### Contrato de las respuestas
+
+Toda respuesta JSON lleva un booleano `ok` en la raíz. El frontend (`callApi` en index.html) colorea el resultado según `data.ok` y no según el código HTTP, así que **un handler que falle debe devolver `ok = $false` explícitamente**, no solo un 500. El patrón es `try { ... } catch { Send-Json $context @{ ok = $false; error = "$_" } 500 }`.
+
+### Azure y secretos
+
+No hay credenciales en el repo ni en el código. `Invoke-Az` invoca la CLI, y si `$LASTEXITCODE` no es 0 lanza excepción con el stderr completo — de ahí que cada handler envuelva su lógica en try/catch.
+
+**Los tokens nunca se envían al navegador.** `Handle-TokenTest` pide un token y devuelve solo `expiresOn` y `tokenType`. Mantén esa regla en cualquier endpoint nuevo: el token se usa dentro del servidor para llamar a la API de Azure y lo que viaja al cliente son los datos, nunca el bearer.
+
+### Consultas a Application Insights
+
+Tres reglas que no son negociables si tocas `/api/ai/*`:
+
+**El token se cachea, no se pide por consulta.** `Get-AiToken` lo guarda en `$script:aiToken` hasta cinco minutos antes de que expire. Cada invocación de `az` cuesta 1–3 segundos de arranque de Python y el loop es de un solo hilo: pedirlo en cada panel congelaría el dashboard.
+
+**Todas las consultas de una vista van en un solo `$batch`.** `Invoke-AiBatch` manda N consultas KQL en una única llamada HTTP a `api.applicationinsights.io/v1/$batch`. Un panel con nueve consultas cuesta una ida y vuelta, no nueve. Los errores llegan por consulta (`status` por ítem), así que una tarjeta rota no tumba el resto. **Las respuestas vuelven desordenadas**: el cliente mapea por el campo `id`, nunca por posición.
+
+**La suscripción solo importa para descubrir recursos, no para consultarlos.** La API de consulta resuelve por `appId`, así que `/api/ai/overview` sirve DEV, QA y producción con el mismo token. `/api/ai/subs` solo lista suscripciones del **tenant de la sesión**: la API valida el token por tenant y mostrar las de otro solo produciría 403.
+
+**El JSON de Azure se devuelve crudo.** `Handle-AiOverview` pega la respuesta tal cual dentro del sobre en vez de reserializarla. `ConvertFrom-Json` + `ConvertTo-Json` colapsa las tablas de una sola fila a objeto en vez de arreglo y rompe el frontend.
+
+### La app monitoreada es Blazor Server con OpenTelemetry
+
+Esto condiciona todo el KQL y no se deduce leyendo el código del monitor:
+
+- `requests` mezcla páginas HTTP, invocaciones del `ComponentHub` (SignalR) y el websocket `GET /_blazor`, que dura toda la sesión. **Nunca calcules percentiles sobre `requests` sin filtrar**: da latencias de decenas de minutos.
+- El ciclo de vida del circuito (`OnConnectedAsync` / `OnDisconnectedAsync`) se emite como dependencia **InProc**, no como request. `ConnectCircuit` / `StartCircuit` / `ResumeCircuit` sí están en `requests`.
+- `dependencies` está dominado por pollers de background (en algunos ambientes, casi todo el volumen). El filtro de ruido los saca de los conteos, pero **jamás se aplica a la banda de fallas**: el poller de Service Bus y las llamadas que fallan comparten el mismo `name`. Las reglas coinciden por **subcadena**, no exacto, porque las colas se llaman distinto en cada ambiente (`cola-salida.dev` contra `prod.cola-salida`).
+- El endpoint está expuesto a internet y recibe escaneo de bots que responde 302 en <1 ms. Los percentiles de página se calculan solo sobre 2xx.
+- No hay sampling: `itemCount` es siempre 1, así que `count()` es exacto y no hace falta `sum(itemCount)`.
+
+### Archivos estáticos
+
+`Serve-Static` resuelve la ruta y compara el prefijo con `public/` resuelto para bloquear traversal (`403`). Los tipos MIME salen del hashtable `$mime`; **un archivo con extensión no listada se sirve como `application/octet-stream`**, así que al agregar assets nuevos hay que ampliar la tabla.
+
+### Frontend
+
+Vanilla puro: sin frameworks, sin bundler, sin archivos externos. CSS y JS viven inline en `index.html` y el tema oscuro está en variables CSS bajo `:root`. Al crecer, primero considera separar en `public/app.js` y `public/styles.css` (habría que ampliar `$mime` — ya cubre `.css` y `.js`) antes de introducir cualquier dependencia.
+
+## Convenciones
+
+- **`server.ps1` va en ASCII puro**: los comentarios y las cadenas evitan acentos y eñes a propósito ("Registrala", "mas abajo", "ESTATICOS") para no depender del codepage al ejecutarse en Windows PowerShell 5.1. Respétalo. `index.html` sí es UTF-8 con acentos normales.
+- Texto visible al usuario y comentarios: **español latino neutral con tuteo** (`prueba`, `revisa`, `abre`), nunca voseo.
+- Debe funcionar tanto en PowerShell 5.1 como en 7+.
+
+## Roadmap declarado en el README
+
+Overview de Application Insights (requests, % de fallas, latencia), consulta KQL libre, métricas de App Service Plan (CPU, memoria) y de App Service, refresco automático configurable y selector de suscripción/recurso.

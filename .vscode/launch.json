@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Monitor: iniciar server",
+      "type": "PowerShell",
+      "request": "launch",
+      "script": "${workspaceFolder}/server.ps1",
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
