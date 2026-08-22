@@ -61,10 +61,12 @@ monitor/
 | Ruta                  | Descripción                                                            |
 |-----------------------|------------------------------------------------------------------------|
 | `GET /api/health`     | Valida sesión de Azure (`az account show`). Devuelve user + suscripción. |
-| `GET /api/token-test` | Solicita un token para `api.applicationinsights.io` (sin exponerlo).     |
+| `GET /api/token-test` | Solicita un token para `api.applicationinsights.io` (sin exponerlo). `?res=arm` prueba el de `management.azure.com`. |
 | `GET /api/ai/subs`    | Suscripciones del tenant activo. Cacheado; `?refresh=1` lo vuelve a pedir. |
 | `GET /api/ai/apps`    | Recursos de Application Insights de una suscripción (`?sub=<guid>`; la activa si se omite). Cacheado por suscripción. |
 | `GET /api/ai/overview`| Panel de salud y fallas: 9 consultas KQL en una sola llamada al endpoint `$batch`. |
+| `GET /api/asp/planes` | App Service Plans de una suscripción con sus sitios (`?sub=<guid>`). Dos GET de ARM en un `/batch`; cacheado, `?refresh=1` lo renueva. |
+| `GET /api/asp/overview` | Panel de infraestructura: métricas del plan y de cada sitio en un solo `/batch` de ARM. |
 
 ### `GET /api/ai/overview`
 
@@ -81,6 +83,30 @@ mapearlas por su campo `id`, nunca por posición.
 
 No recibe la suscripción: la API de consulta resuelve el recurso por su `appId`, así que
 funciona igual para DEV, QA y producción con un solo token.
+
+### `GET /api/asp/overview`
+
+| Parámetro | Obligatorio | Valores                          | Descripción                                    |
+|-----------|-------------|----------------------------------|------------------------------------------------|
+| `plan`    | sí          | id ARM                           | `/subscriptions/…/providers/Microsoft.Web/serverfarms/<nombre>` (lo devuelve `/api/asp/planes`). |
+| `rango`   | no          | `1h`, `6h`, `24h` (def.), `7d`   | Se traduce al `interval` de la API de métricas: `PT1M`, `PT5M`, `PT30M`, `PT1H`. |
+
+El sobre trae `plan` (nombre, SKU, instancias), `sitios`, `segundos` del rango y `batch` con
+el JSON crudo del `/batch` de ARM. Las respuestas se mapean por `name`:
+
+| `name`       | Contenido                                                                 |
+|--------------|---------------------------------------------------------------------------|
+| `plan`       | `CpuPercentage`, `MemoryPercentage`, `HttpQueueLength`, `BytesSent`, `BytesReceived` |
+| `m:<sitio>`  | `CpuTime`, `MemoryWorkingSet`, `Requests`, `Http2xx/4xx/5xx`, `Http101`, `HttpResponseTime` |
+| `i:<sitio>`  | `GET` del sitio: `state`, `lastModifiedTimeUtc`, `siteConfig`             |
+
+Cada métrica viene con `timeseries[0].data[]`; los bins sin dato traen solo `timeStamp`.
+`CpuTime` son segundos acumulados por bin, no un porcentaje: el cliente lo convierte con
+la tabla de cores por SKU. Se piden hasta 8 sitios por plan (`sitiosOmitidos` indica si
+quedaron fuera): el `/batch` de ARM admite 20 sub-peticiones.
+
+Con Reader sobre la suscripción alcanza. Funciona para DEV/QA y producción con el mismo
+token mientras ambas suscripciones estén en el tenant de la sesión.
 
 ## Ambientes
 
@@ -132,14 +158,35 @@ telemetría en vez de sumarla. Tres decisiones que explican lo que ves en pantal
 El ciclo de vida del circuito Blazor (`OnConnectedAsync` / `OnDisconnectedAsync`) se emite
 como dependencia InProc, **no** como request.
 
+## Panel de infraestructura
+
+Métricas de plataforma (Azure Monitor), no de la app. Tiene su propio selector de plan
+dentro de la sección, porque un plan y un recurso de Application Insights no se
+corresponden uno a uno (varios sitios pueden compartir plan). Lo que muestra y por qué:
+
+- **CPU y memoria del plan**, con pico y promedio del rango y una guía al 85 %. En un plan
+  pequeño de una sola instancia (por ejemplo **B1 Linux**, 1 core, 1,75 GB) que
+  comparten varios sitios, el riesgo operativo es que la memoria agote y
+  reinicie todos los sitios a la vez, no que falte escala.
+- **Cola HTTP**: peticiones esperando un worker. Distinto de cero de forma sostenida es
+  saturación aunque la CPU no lo muestre.
+- **Red del plan** en vez de conexiones TCP: `TcpEstablished` y los contadores de sockets
+  existen en las definiciones pero en planes Linux vienen siempre en 0.
+- **Por sitio**: memoria (working set), CPU derivada de `CpuTime`, peticiones, 4xx/5xx,
+  respuesta media ponderada por peticiones y `Http101` (upgrades a websocket = circuitos
+  Blazor nuevos, para cruzar con las conexiones del panel de AI). Un sitio detenido
+  reporta ceros, no ausencia de dato; se muestran guiones.
+- Se refresca como máximo **cada 60 s** aunque el auto esté más rápido: la plataforma
+  publica estos valores con 1–3 minutos de retraso.
+
 ## Roadmap
 
 - [x] Overview de Application Insights (requests, % fallas, latencia).
 - [x] Refresco automático configurable.
 - [x] Selector de recurso de Application Insights y de `cloud_RoleName`.
+- [x] Selector de suscripción.
+- [x] Métricas de App Service Plan (CPU, memoria, cola HTTP, red).
+- [x] Métricas de App Service (memoria, CPU, peticiones, errores, respuesta).
 - [ ] Tail de `traces` en vivo con filtro por texto y severidad.
 - [ ] Debug de una transacción end-to-end por `operation_Id`.
 - [ ] Consola KQL libre con historial y exportación a CSV.
-- [ ] Métricas de App Service Plan (CPU, memoria).
-- [ ] Métricas de App Service (respuesta, errores).
-- [ ] Selector de suscripción.

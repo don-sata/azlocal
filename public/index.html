@@ -150,6 +150,24 @@
     .leyenda { display: flex; gap: 14px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
     .leyenda i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
 
+    /* ---------- infraestructura ---------- */
+    section.card > h2 select { text-transform: none; letter-spacing: 0; font-size: 12px; padding: 3px 8px; }
+    section.card > h2 .crece { flex: 1; }
+    .linea { width: 100%; height: 56px; display: block; margin-top: 10px; }
+    .linea path.area { fill: var(--accent); opacity: .07; }
+    .linea path.traza { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+    .linea path.maximo { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .35; vector-effect: non-scaling-stroke; }
+    .linea line.umbral { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; vector-effect: non-scaling-stroke; }
+    .linea rect.bin { fill: transparent; }
+    .linea rect.bin:hover { fill: #ffffff14; }
+    .kpi.alerta { border-color: var(--err); }
+    .kpi.alerta .num { color: var(--err); }
+    .kpi.aviso { border-color: var(--warn); }
+    .kpi.aviso .num { color: var(--warn); }
+    .estado { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .estado.on  { background: var(--ok); }
+    .estado.off { background: var(--muted); }
+
     /* ---------- ruido ---------- */
     details.ruido { margin-top: 12px; }
     details.ruido summary { cursor: pointer; font-size: 12px; color: var(--muted); }
@@ -238,6 +256,27 @@
       </p>
     </section>
 
+    <!-- ============ INFRAESTRUCTURA ============ -->
+    <section class="card">
+      <h2>
+        Infraestructura
+        <select id="sel-plan" title="App Service Plan"><option>cargando…</option></select>
+        <span id="infra-sku" class="meta"></span>
+        <span class="crece"></span>
+        <span id="infra-meta" class="meta"></span>
+        <a id="link-plan" class="meta" href="#" target="_blank" rel="noopener" hidden>plan en el portal ↗</a>
+      </h2>
+      <div id="infra-kpis" class="grid-kpi"><p class="cargando">Consultando…</p></div>
+      <div id="infra-sitios" class="tabla-scroll" style="margin-top:14px"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Métricas de plataforma de Azure Monitor, no de la app. CPU y memoria son del
+        <strong>plan</strong>, que comparten todos sus sitios: en un B1 (1 core, 1,75 GB, sin
+        autoscale) el riesgo real es que la memoria agote y reinicie todos los sitios a la vez.
+        La plataforma publica estos valores con 1–3 minutos de retraso, por eso esta sección
+        se refresca como máximo cada 60 s aunque el auto esté más rápido.
+      </p>
+    </section>
+
     <!-- ============ PAGINAS ============ -->
     <section class="card">
       <h2>Páginas y endpoints</h2>
@@ -284,6 +323,10 @@
             <button id="btn-token">Probar token de App Insights</button>
             <div id="out-token" class="result">Aún sin probar.</div>
           </div>
+          <div>
+            <button id="btn-token-arm">Probar token de Resource Manager</button>
+            <div id="out-token-arm" class="result">Aún sin probar.</div>
+          </div>
         </div>
       </details>
     </section>
@@ -303,14 +346,22 @@
 
     const CLAVE = 'monitor.estado.v2';
     const estado = Object.assign(
-      { sub: '', app: '', rol: '', rango: '24h', auto: '0', ruido: RUIDO_DEFECTO.slice() },
+      { sub: '', app: '', rol: '', rango: '24h', auto: '0', plan: '', ruido: RUIDO_DEFECTO.slice() },
       leerEstado()
     );
     let subs = [];
     let apps = [];
+    let planes = [];
     let cargando = false;
+    let cargandoInfra = false;
     let timerAuto = null;
+    let timerInfra = null;
     let ultimaCarga = null;
+    let ultimaInfra = null;
+
+    // La plataforma publica las metricas con 1-3 min de retraso: refrescar
+    // infraestructura mas seguido que esto solo gasta tiempo del servidor.
+    const INFRA_MIN_SEG = 60;
 
     function leerEstado() {
       try { return JSON.parse(localStorage.getItem(CLAVE)) || {}; } catch { return {}; }
@@ -347,6 +398,15 @@
       return 'hace ' + Math.round(s / 86400) + ' d';
     }
     const pct = (parte, total) => (!total) ? '0%' : nf.format(Math.round((parte / total) * 1000) / 10) + '%';
+    const dec = (v, d) => (v === null || v === undefined || !isFinite(v)) ? '—'
+      : nf.format(Math.round(v * Math.pow(10, d)) / Math.pow(10, d));
+    function bytes(v) {
+      if (v === null || v === undefined || !isFinite(v)) return '—';
+      if (v < 1024) return dec(v, 0) + ' B';
+      if (v < 1024 * 1024) return dec(v / 1024, 0) + ' KB';
+      if (v < 1024 * 1024 * 1024) return dec(v / (1024 * 1024), 0) + ' MB';
+      return dec(v / (1024 * 1024 * 1024), 2) + ' GB';
+    }
 
     /* ---------------- lectura del batch ----------------
        Las respuestas del endpoint batch vuelven DESORDENADAS:
@@ -592,6 +652,318 @@
       sel.value = actual;
     }
 
+    /* ---------------- infraestructura: lectura del batch de ARM ----------------
+       También vuelve desordenado: se mapea por 'name', nunca por posición.
+       Cada respuesta de métricas trae value[] (una entrada por métrica) con
+       timeseries[0].data[] = [{ timeStamp, average?, maximum?, total? }].
+       Los bins sin dato traen solo el timeStamp: hay que dejar hueco, no cero. */
+    function respuestaArm(batch, name) {
+      const r = (batch && batch.responses || []).find((x) => x.name === name);
+      if (!r) return { error: 'la petición "' + name + '" no volvió en el batch' };
+      if (r.httpStatusCode !== 200) {
+        const e = r.content && r.content.error;
+        return { error: (e && e.message) || ('ARM respondió ' + r.httpStatusCode) };
+      }
+      return { content: r.content };
+    }
+    function serieDe(resp, metrica) {
+      if (resp.error) return [];
+      const m = ((resp.content && resp.content.value) || []).find((x) => x.name && x.name.value === metrica);
+      if (!m || !m.timeseries || !m.timeseries.length) return [];
+      return m.timeseries[0].data || [];
+    }
+    const tiene = (v) => v !== null && v !== undefined;
+    function ultimo(serie, campo) {
+      for (let i = serie.length - 1; i >= 0; i--) if (tiene(serie[i][campo])) return serie[i][campo];
+      return null;
+    }
+    function maximo(serie, campo) {
+      let m = null;
+      serie.forEach((p) => { if (tiene(p[campo]) && (m === null || p[campo] > m)) m = p[campo]; });
+      return m;
+    }
+    const suma = (serie, campo) => serie.reduce((a, p) => a + (p[campo] || 0), 0);
+    function promedio(serie, campo) {
+      const v = serie.map((p) => p[campo]).filter(tiene);
+      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+    }
+
+    /* Línea con huecos donde no hay dato. 'techo' fija la escala (100 para
+       porcentajes); sin techo se usa el máximo de la serie. 'maxCampo' dibuja
+       una segunda traza tenue (el máximo por bin) y 'umbral' una guía punteada. */
+    function sparkLinea(serie, campo, opts) {
+      opts = opts || {};
+      if (!serie.length) return '';
+      const W = 1000, H = 56, PAD = 3;
+      const techo = opts.techo ||
+        Math.max(1e-9, maximo(serie, campo) || 0, opts.maxCampo ? (maximo(serie, opts.maxCampo) || 0) : 0);
+      const bw = W / serie.length;
+      const x = (i) => (i * bw + bw / 2).toFixed(2);
+      const y = (v) => (H - PAD - (Math.min(v, techo) / techo) * (H - 2 * PAD)).toFixed(2);
+
+      function caminos(c) {
+        let d = '', a = '', abierto = false;
+        serie.forEach((p, i) => {
+          const v = p[c];
+          if (!tiene(v)) { if (abierto) a += ' V' + H + ' Z'; abierto = false; return; }
+          if (!abierto) {
+            d += ' M' + x(i) + ' ' + y(v);
+            a += ' M' + x(i) + ' ' + H + ' L' + x(i) + ' ' + y(v);
+            abierto = true;
+          } else {
+            d += ' L' + x(i) + ' ' + y(v);
+            a += ' L' + x(i) + ' ' + y(v);
+          }
+        });
+        if (abierto) a += ' V' + H + ' Z';
+        return { d: d.trim(), a: a.trim() };
+      }
+      let bins = '';
+      serie.forEach((p, i) => {
+        const tip = hora(p.timeStamp) + ' · ' + (tiene(p[campo]) ? (opts.tip ? opts.tip(p) : dec(p[campo], 1)) : 'sin dato');
+        bins += '<rect class="bin" x="' + (i * bw).toFixed(2) + '" y="0" width="' + bw.toFixed(2) +
+                '" height="' + H + '"><title>' + esc(tip) + '</title></rect>';
+      });
+      const t = caminos(campo);
+      const m = opts.maxCampo ? caminos(opts.maxCampo) : null;
+      let svg = '<svg class="linea" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">';
+      if (opts.umbral && opts.techo) {
+        const uy = y(opts.umbral);
+        svg += '<line class="umbral" x1="0" x2="' + W + '" y1="' + uy + '" y2="' + uy + '"/>';
+      }
+      svg += '<path class="area" d="' + t.a + '"/>';
+      if (m) svg += '<path class="maximo" d="' + m.d + '"/>';
+      svg += '<path class="traza" d="' + t.d + '"/>' + bins + '</svg>';
+      return svg;
+    }
+
+    /* ---------------- render: infraestructura ---------------- */
+    // Cores por SKU, para convertir CpuTime (segundos acumulados) en % del
+    // sitio. Si el SKU no está en la tabla se muestran los segundos crudos.
+    const CORES_SKU = {
+      F1: 1, D1: 1, B1: 1, B2: 2, B3: 4, S1: 1, S2: 2, S3: 4,
+      P1V2: 1, P2V2: 2, P3V2: 4, P0V3: 1, P1V3: 2, P2V3: 4, P3V3: 8,
+      P1MV3: 2, P2MV3: 4, P3MV3: 8, P4MV3: 16, P5MV3: 32
+    };
+    const nivel = (v, aviso, alerta) => !tiene(v) ? '' : v >= alerta ? 'alerta' : v >= aviso ? 'aviso' : '';
+
+    function tarjetaInfra(titulo, clase, valor, unidad, subs, spark, nota) {
+      const dl = subs.map((s) => '<div><dt>' + esc(s[0]) + '</dt><dd class="' + (s[2] || '') + '">' +
+                                s[1] + '</dd></div>').join('');
+      return '<article class="kpi ' + clase + '"><h3>' + esc(titulo) + '</h3>' +
+             '<div><span class="num">' + valor + '</span><span class="unit">' + esc(unidad) + '</span></div>' +
+             '<dl>' + dl + '</dl>' + spark +
+             (nota ? '<p class="nota">' + nota + '</p>' : '') +
+             '</article>';
+    }
+
+    function renderInfraPlan(d) {
+      const cont = $('infra-kpis');
+      const plan = respuestaArm(d.batch, 'plan');
+      if (plan.error) { pintaError(cont, plan.error); return; }
+
+      const cpu  = serieDe(plan, 'CpuPercentage');
+      const mem  = serieDe(plan, 'MemoryPercentage');
+      const cola = serieDe(plan, 'HttpQueueLength');
+      const out  = serieDe(plan, 'BytesSent');
+      const inn  = serieDe(plan, 'BytesReceived');
+      const tipPct = (p) => dec(p.average, 1) + ' % · máx ' + dec(p.maximum, 0) + ' %';
+      const tipN   = (p) => dec(p.average, 1) + ' · máx ' + dec(p.maximum, 0);
+
+      let html = '';
+      const cpuU = ultimo(cpu, 'average');
+      html += tarjetaInfra('CPU del plan', nivel(cpuU, 60, 85), dec(cpuU, 1), '%', [
+        ['pico', dec(maximo(cpu, 'maximum'), 0) + ' %', nivel(maximo(cpu, 'maximum'), 60, 85) ? 'warn' : ''],
+        ['promedio', dec(promedio(cpu, 'average'), 1) + ' %']
+      ], sparkLinea(cpu, 'average', { techo: 100, maxCampo: 'maximum', umbral: 85, tip: tipPct }),
+         'Promedio entre instancias del plan; la traza tenue es el máximo por bin.');
+
+      const memU = ultimo(mem, 'average');
+      html += tarjetaInfra('Memoria del plan', nivel(memU, 70, 85), dec(memU, 1), '%', [
+        ['pico', dec(maximo(mem, 'maximum'), 0) + ' %', nivel(maximo(mem, 'maximum'), 70, 85) ? 'warn' : ''],
+        ['promedio', dec(promedio(mem, 'average'), 1) + ' %']
+      ], sparkLinea(mem, 'average', { techo: 100, maxCampo: 'maximum', umbral: 85, tip: tipPct }),
+         'Compartida por todos los sitios del plan. Sostenida sobre 85 % = riesgo de reinicio por memoria.');
+
+      const colaU = ultimo(cola, 'average');
+      html += tarjetaInfra('Cola HTTP', nivel(colaU, 1, 10), dec(colaU, 0), 'en espera', [
+        ['pico', dec(maximo(cola, 'maximum'), 0)],
+        ['promedio', dec(promedio(cola, 'average'), 2)]
+      ], sparkLinea(cola, 'average', { maxCampo: 'maximum', tip: tipN }),
+         'Peticiones esperando un worker libre. Distinto de cero de forma sostenida = saturación.');
+
+      const tipBytes = (p) => bytes(p.total) + ' enviados en el bin';
+      html += tarjetaInfra('Red del plan', '', bytes(suma(out, 'total')), 'enviados', [
+        ['recibidos', bytes(suma(inn, 'total'))],
+        ['pico por bin', bytes(maximo(out, 'total'))]
+      ], sparkLinea(out, 'total', { tip: tipBytes }),
+         'Tráfico de todos los sitios del plan en el rango. La línea es lo enviado por bin.');
+
+      cont.innerHTML = html;
+    }
+
+    function renderInfraSitios(d) {
+      const cont = $('infra-sitios');
+      const nombres = [].concat(d.sitios || []);
+      if (!nombres.length) { cont.innerHTML = '<p class="vacio">Este plan no tiene sitios.</p>'; return; }
+
+      const plan  = d.plan || {};
+      const cores = (CORES_SKU[String(plan.sku || '').toUpperCase()] || 0) * (plan.instancias || 1);
+
+      const filas = nombres.map((n) => {
+        const info  = respuestaArm(d.batch, 'i:' + n);
+        const met   = respuestaArm(d.batch, 'm:' + n);
+        const props = (info.content && info.content.properties) || {};
+        const corriendo = props.state === 'Running';
+        const celdaNombre = '<td class="mono"><span class="estado ' + (corriendo ? 'on' : 'off') +
+                            '"></span>' + esc(n) + '</td>';
+        if (met.error) {
+          return '<tr>' + celdaNombre + '<td colspan="10"><div class="error">' + esc(met.error) + '</div></td></tr>';
+        }
+
+        // ARM devuelve lastModifiedTimeUtc sin la 'Z' final.
+        let mod = props.lastModifiedTimeUtc || '';
+        if (mod && !/[Zz]|[+-]\d\d:\d\d$/.test(mod)) mod += 'Z';
+
+        // Un sitio detenido reporta ceros, no ausencia de dato: se muestran
+        // guiones para no confundir "apagado" con "sin consumo".
+        if (!corriendo) {
+          return '<tr>' + celdaNombre + '<td>' + esc(props.state || '?') + '</td>' +
+            '<td class="n">—</td>'.repeat(8) +
+            '<td class="n" title="' + esc(hora(mod)) + '">' + esc(hace(mod)) + '</td></tr>';
+        }
+
+        const cpuSeg = suma(serieDe(met, 'CpuTime'), 'total');
+        const cpuPct = cores ? (cpuSeg / (d.segundos * cores)) * 100 : null;
+        const mem = serieDe(met, 'MemoryWorkingSet');
+        const req = serieDe(met, 'Requests');
+        const e5  = suma(serieDe(met, 'Http5xx'), 'total');
+        const e4  = suma(serieDe(met, 'Http4xx'), 'total');
+        const ws  = suma(serieDe(met, 'Http101'), 'total');
+        const rt  = serieDe(met, 'HttpResponseTime');
+
+        // Respuesta media ponderada por peticiones del bin (las dos series
+        // salen de la misma llamada, así que comparten índices).
+        let peso = 0, acum = 0;
+        rt.forEach((p, i) => {
+          const r = req[i] && req[i].total;
+          if (tiene(p.average) && r) { acum += p.average * r; peso += r; }
+        });
+        const respMedia = peso ? acum / peso : promedio(rt, 'average');
+
+        return '<tr>' + celdaNombre +
+          '<td>' + esc(props.state || '?') + '</td>' +
+          '<td class="n">' + bytes(ultimo(mem, 'average')) + '</td>' +
+          '<td class="n">' + bytes(maximo(mem, 'maximum')) + '</td>' +
+          '<td class="n" title="' + dec(cpuSeg, 1) + ' s de CPU en el rango">' +
+            (cpuPct === null ? dec(cpuSeg, 1) + ' s' : dec(cpuPct, 1) + ' %') + '</td>' +
+          '<td class="n">' + num(suma(req, 'total')) + '</td>' +
+          '<td class="n ' + (e5 > 0 ? 'bad' : '') + '">' + num(e5) + '</td>' +
+          '<td class="n ' + (e4 > 0 ? 'warn' : '') + '">' + num(e4) + '</td>' +
+          '<td class="n">' + dur(tiene(respMedia) ? respMedia * 1000 : null) + '</td>' +
+          '<td class="n">' + num(ws) + '</td>' +
+          '<td class="n" title="' + esc(hora(mod)) + '">' + esc(hace(mod)) + '</td>' +
+          '</tr>';
+      }).join('');
+
+      cont.innerHTML =
+        '<table><thead><tr>' +
+        '<th>Sitio</th><th>Estado</th>' +
+        '<th style="text-align:right">Memoria</th><th style="text-align:right">Máx</th>' +
+        '<th style="text-align:right">CPU</th><th style="text-align:right">Peticiones</th>' +
+        '<th style="text-align:right">5xx</th><th style="text-align:right">4xx</th>' +
+        '<th style="text-align:right">Resp. media</th><th style="text-align:right">Websockets</th>' +
+        '<th style="text-align:right">Modificado</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>' +
+        (d.sitiosOmitidos ? '<p class="ayuda">' + d.sitiosOmitidos +
+          ' sitio(s) omitidos: el /batch de ARM admite 20 sub-peticiones.</p>' : '');
+    }
+
+    /* ---------------- infraestructura: carga ---------------- */
+    let ultimoMsInfra = null;
+    function tickInfra() {
+      if (!ultimaInfra) return;
+      const seg = Math.round((Date.now() - ultimaInfra) / 1000);
+      $('infra-meta').textContent = 'ARM respondió en ' + num(ultimoMsInfra) + ' ms · hace ' + seg + ' s';
+    }
+    setInterval(() => { if (!cargandoInfra) tickInfra(); }, 1000);
+
+    async function refrescarInfra() {
+      if (cargandoInfra || !estado.plan) return;
+      cargandoInfra = true;
+      $('infra-meta').textContent = 'consultando…';
+      const q = new URLSearchParams({ plan: estado.plan, rango: estado.rango });
+      try {
+        const r = await fetch('/api/asp/overview?' + q.toString());
+        const d = await r.json();
+        if (!d.ok) {
+          pintaError($('infra-kpis'), d.error + (d.hint ? '\n\n' + d.hint : ''));
+          $('infra-sitios').innerHTML = '';
+          $('infra-meta').textContent = 'error';
+          return;
+        }
+        renderInfraPlan(d);
+        renderInfraSitios(d);
+        ultimaInfra = Date.now();
+        ultimoMsInfra = d.ms;
+        tickInfra();
+      } catch (e) {
+        pintaError($('infra-kpis'), 'Error de red: ' + e.message);
+        $('infra-meta').textContent = 'sin conexión con el servidor';
+      } finally {
+        cargandoInfra = false;
+      }
+    }
+
+    async function cargarPlanes() {
+      const sel = $('sel-plan');
+      sel.innerHTML = '<option>cargando…</option>';
+      try {
+        const q = estado.sub ? '?sub=' + encodeURIComponent(estado.sub) : '';
+        const d = await (await fetch('/api/asp/planes' + q)).json();
+        if (!d.ok) {
+          sel.innerHTML = '<option>error</option>';
+          pintaError($('infra-kpis'), d.error + (d.hint ? '\n\n' + d.hint : ''));
+          $('infra-sitios').innerHTML = '';
+          return false;
+        }
+        planes = [].concat(d.planes || []).filter(Boolean);
+        if (!planes.length) {
+          sel.innerHTML = '<option>sin planes</option>';
+          estado.plan = '';
+          pintarPlan();
+          $('infra-kpis').innerHTML = '<p class="vacio">Esta suscripción no tiene App Service Plans.</p>';
+          $('infra-sitios').innerHTML = '';
+          return false;
+        }
+        if (!planes.some((p) => p.armId === estado.plan)) estado.plan = planes[0].armId;
+        sel.innerHTML = planes.map((p) =>
+          '<option value="' + esc(p.armId) + '"' + (p.armId === estado.plan ? ' selected' : '') + '>' +
+          esc(p.nombre) + ' (' + esc(p.sku) + ' · ' + [].concat(p.sitios || []).length + ' sitios)</option>').join('');
+        sel.value = estado.plan;
+        pintarPlan();
+        return true;
+      } catch {
+        sel.innerHTML = '<option>sin servidor</option>';
+        return false;
+      }
+    }
+
+    function pintarPlan() {
+      const p = planes.find((x) => x.armId === estado.plan);
+      const inst = p ? (p.instancias || 1) : 0;
+      $('infra-sku').textContent = p
+        ? (p.tier + ' ' + p.sku + ' · ' + inst + (inst === 1 ? ' instancia · ' : ' instancias · ') + p.kind + ' · ' + p.region)
+        : '';
+      const link = $('link-plan');
+      if (p) {
+        link.href = 'https://portal.azure.com/#@/resource' + p.armId + '/overview';
+        link.hidden = false;
+      } else {
+        link.hidden = true;
+      }
+    }
+
     /* ---------------- carga ---------------- */
     async function refrescar() {
       if (cargando || !estado.app) return;
@@ -719,9 +1091,13 @@
     }
 
     function programarAuto() {
-      if (timerAuto) { clearInterval(timerAuto); timerAuto = null; }
+      if (timerAuto)  { clearInterval(timerAuto);  timerAuto  = null; }
+      if (timerInfra) { clearInterval(timerInfra); timerInfra = null; }
       const seg = parseInt(estado.auto, 10);
-      if (seg > 0) timerAuto = setInterval(refrescar, seg * 1000);
+      if (seg > 0) {
+        timerAuto  = setInterval(refrescar, seg * 1000);
+        timerInfra = setInterval(refrescarInfra, Math.max(seg, INFRA_MIN_SEG) * 1000);
+      }
     }
 
     /* ---------------- eventos ---------------- */
@@ -729,9 +1105,11 @@
       estado.sub = e.target.value;
       estado.app = '';
       estado.rol = '';
+      estado.plan = '';
       $('sel-rol').innerHTML = '<option value="">todos los roles</option>';
       guardarEstado();
       if (await cargarApps()) refrescar();
+      if (await cargarPlanes()) refrescarInfra();
     });
     $('sel-app').addEventListener('change', (e) => {
       estado.app = e.target.value; guardarEstado(); actualizarLinkPortal(); refrescar();
@@ -740,12 +1118,15 @@
       estado.rol = e.target.value; guardarEstado(); refrescar();
     });
     $('sel-rango').addEventListener('change', (e) => {
-      estado.rango = e.target.value; guardarEstado(); refrescar();
+      estado.rango = e.target.value; guardarEstado(); refrescar(); refrescarInfra();
     });
     $('sel-auto').addEventListener('change', (e) => {
       estado.auto = e.target.value; guardarEstado(); programarAuto();
     });
-    $('btn-refrescar').addEventListener('click', refrescar);
+    $('sel-plan').addEventListener('change', (e) => {
+      estado.plan = e.target.value; guardarEstado(); pintarPlan(); refrescarInfra();
+    });
+    $('btn-refrescar').addEventListener('click', () => { refrescar(); refrescarInfra(); });
 
     $('btn-ruido-guardar').addEventListener('click', () => {
       estado.ruido = $('ruido-texto').value.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -781,6 +1162,9 @@
     $('btn-token').addEventListener('click', async (ev) => {
       ev.target.disabled = true; await callApi('/api/token-test', $('out-token')); ev.target.disabled = false;
     });
+    $('btn-token-arm').addEventListener('click', async (ev) => {
+      ev.target.disabled = true; await callApi('/api/token-test?res=arm', $('out-token-arm')); ev.target.disabled = false;
+    });
 
     /* ---------------- arranque ---------------- */
     (async () => {
@@ -801,6 +1185,7 @@
 
       await cargarSubs();
       if (await cargarApps()) refrescar();
+      if (await cargarPlanes()) refrescarInfra();
     })();
   })();
   </script>

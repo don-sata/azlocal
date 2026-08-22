@@ -14,13 +14,21 @@ $publicDir = Join-Path $root 'public'
 $aiResource = 'https://api.applicationinsights.io'
 $aiBatchUrl = 'https://api.applicationinsights.io/v1/$batch'
 
-# Rango visible en la UI -> timespan ISO 8601 para la API + tamano del bin
-# de la serie temporal.
+# Azure Resource Manager: metricas de plataforma (App Service Plan y App
+# Service) y listado de recursos. Mismo token para ambas cosas.
+$armResource   = 'https://management.azure.com'
+$armBatchUrl   = 'https://management.azure.com/batch?api-version=2020-06-01'
+$armApiWeb     = '2023-12-01'
+$armApiMetrics = '2024-02-01'
+
+# Rango visible en la UI -> timespan ISO 8601 para la API de Application
+# Insights + tamano del bin KQL + 'interval' para la API de metricas de ARM
+# (que solo acepta PT1M, PT5M, PT15M, PT30M, PT1H, PT6H, PT12H, P1D).
 $rangos = @{
-    '1h'  = @{ timespan = 'PT1H';  bin = '2m'  }
-    '6h'  = @{ timespan = 'PT6H';  bin = '10m' }
-    '24h' = @{ timespan = 'PT24H'; bin = '30m' }
-    '7d'  = @{ timespan = 'P7D';   bin = '3h'  }
+    '1h'  = @{ timespan = 'PT1H';  bin = '2m';  intervalo = 'PT1M'  }
+    '6h'  = @{ timespan = 'PT6H';  bin = '10m'; intervalo = 'PT5M'  }
+    '24h' = @{ timespan = 'PT24H'; bin = '30m'; intervalo = 'PT30M' }
+    '7d'  = @{ timespan = 'P7D';   bin = '3h';  intervalo = 'PT1H'  }
 }
 
 # =========================================================================
@@ -53,7 +61,7 @@ function Invoke-Az {
 }
 
 # -------------------------------------------------------------------------
-# Token de Application Insights, cacheado en memoria.
+# Tokens de Azure cacheados en memoria, uno por recurso (audiencia).
 #
 # Cada invocacion de 'az' cuesta 1-3 segundos de arranque y el loop del
 # servidor es de un solo hilo: pedir el token en cada consulta congelaria
@@ -62,18 +70,24 @@ function Invoke-Az {
 # El token NUNCA sale hacia el navegador: se usa aqui adentro y lo que
 # viaja al cliente son los datos.
 # -------------------------------------------------------------------------
-$script:aiToken   = $null
-$script:aiTokenAt = [datetime]::MinValue
+$script:tokens = @{}
 
-function Get-AiToken {
-    if ($script:aiToken -and (Get-Date) -lt $script:aiTokenAt) {
-        return $script:aiToken
+function Get-AzToken {
+    param([string]$Resource)
+    $entry = $script:tokens[$Resource]
+    if ($entry -and (Get-Date) -lt $entry.hasta) {
+        return $entry.token
     }
-    $tok = Invoke-Az @('account','get-access-token','--resource',$aiResource,'--output','json') | ConvertFrom-Json
-    $script:aiToken   = $tok.accessToken
-    $script:aiTokenAt = ([datetime]$tok.expiresOn).AddMinutes(-5)
-    return $script:aiToken
+    $tok = Invoke-Az @('account','get-access-token','--resource',$Resource,'--output','json') | ConvertFrom-Json
+    $script:tokens[$Resource] = @{
+        token = $tok.accessToken
+        hasta = ([datetime]$tok.expiresOn).AddMinutes(-5)
+    }
+    return $tok.accessToken
 }
+
+function Get-AiToken  { return Get-AzToken $aiResource }
+function Get-ArmToken { return Get-AzToken $armResource }
 
 # -------------------------------------------------------------------------
 # Ejecuta N consultas KQL en UNA sola llamada HTTP contra el endpoint batch.
@@ -107,6 +121,46 @@ function Invoke-AiBatch {
                 -ContentType 'application/json; charset=utf-8' `
                 -Body $bytes -UseBasicParsing
     return $resp.Content
+}
+
+# -------------------------------------------------------------------------
+# Ejecuta N peticiones GET contra ARM en UNA sola llamada HTTP, via el
+# endpoint /batch de management.azure.com. Es el gemelo de Invoke-AiBatch
+# para metricas de plataforma: un refresco del panel de infraestructura
+# cuesta una ida y vuelta, no una por recurso.
+#
+# Cada peticion lleva 'name' y 'url' (ruta relativa a management.azure.com,
+# que DEBE empezar por /subscriptions/...). La respuesta trae
+# 'responses[]' con 'name', 'httpStatusCode' y 'content'; el cliente mapea
+# por 'name', nunca por posicion. Devuelve el JSON crudo por la misma razon
+# que Invoke-AiBatch.
+# -------------------------------------------------------------------------
+function Invoke-ArmBatch {
+    param($Requests)
+
+    $token = Get-ArmToken
+    $reqs  = @()
+    foreach ($r in $Requests) {
+        $reqs += @{ httpMethod = 'GET'; name = $r.name; url = $r.url }
+    }
+    $body  = @{ requests = $reqs } | ConvertTo-Json -Depth 6
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+
+    $resp = Invoke-WebRequest -Method Post -Uri $armBatchUrl `
+                -Headers @{ Authorization = "Bearer $token" } `
+                -ContentType 'application/json; charset=utf-8' `
+                -Body $bytes -UseBasicParsing
+    return $resp.Content
+}
+
+# Construye la URL de la API de metricas de Azure Monitor para un recurso.
+# 'timespan' va como inicio/fin absolutos en UTC.
+function New-ArmMetricsUrl {
+    param([string]$ResourceId, [string]$Metrics, [string]$Aggregation, [string]$Interval, [datetime]$Desde, [datetime]$Hasta)
+    $span = '{0:yyyy-MM-ddTHH:mm:ssZ}/{1:yyyy-MM-ddTHH:mm:ssZ}' -f $Desde, $Hasta
+    return ($ResourceId + '/providers/microsoft.insights/metrics?api-version=' + $armApiMetrics +
+            '&metricnames=' + $Metrics + '&aggregation=' + $Aggregation +
+            '&interval=' + $Interval + '&timespan=' + $span)
 }
 
 # -------------------------------------------------------------------------
@@ -287,13 +341,16 @@ function Handle-Health {
     }
 }
 
+# ?res=arm prueba el token de Resource Manager (metricas de plataforma);
+# sin parametro, el de Application Insights.
 function Handle-TokenTest {
     param($context)
     try {
-        $tok = Invoke-Az @('account','get-access-token','--resource',$aiResource,'--output','json') | ConvertFrom-Json
+        $res = if ($context.Request.QueryString['res'] -eq 'arm') { $armResource } else { $aiResource }
+        $tok = Invoke-Az @('account','get-access-token','--resource',$res,'--output','json') | ConvertFrom-Json
         Send-Json $context @{
             ok        = $true
-            resource  = $aiResource
+            resource  = $res
             expiresOn = $tok.expiresOn
             tokenType = $tok.tokenType
         }
@@ -434,12 +491,194 @@ function Handle-AiOverview {
     }
 }
 
+# -------------------------------------------------------------------------
+# App Service Plans y sitios de una suscripcion, via ARM (dos GET en un
+# /batch, menos de un segundo) en vez de 'az webapp list' + 'az appservice
+# plan list' (6-7 segundos entre ambos). Se cachea por suscripcion;
+# ?refresh=1 vuelve a pedirlo.
+# -------------------------------------------------------------------------
+$script:aspPlanes = @{}
+
+function Get-AspPlanes {
+    param([string]$Sub, [bool]$Refresh)
+
+    if ($script:aspPlanes.ContainsKey($Sub) -and -not $Refresh) {
+        return $script:aspPlanes[$Sub]
+    }
+
+    $raw = Invoke-ArmBatch @(
+        @{ name = 'planes'; url = "/subscriptions/$Sub/providers/Microsoft.Web/serverfarms?api-version=$armApiWeb" }
+        @{ name = 'sitios'; url = "/subscriptions/$Sub/providers/Microsoft.Web/sites?api-version=$armApiWeb" }
+    )
+    $resp = ($raw | ConvertFrom-Json).responses
+    foreach ($r in $resp) {
+        if ($r.httpStatusCode -ne 200) {
+            $msg = "ARM respondio $($r.httpStatusCode) listando $($r.name)"
+            if ($r.content.error.message) { $msg += ': ' + $r.content.error.message }
+            throw $msg
+        }
+    }
+    $planes = @(($resp | Where-Object { $_.name -eq 'planes' }).content.value)
+    $sitios = @(($resp | Where-Object { $_.name -eq 'sitios' }).content.value)
+
+    $list = @()
+    foreach ($p in $planes) {
+        if (-not $p) { continue }
+        $mios = @()
+        foreach ($s in $sitios) {
+            # -eq no distingue mayusculas: el serverFarmId del sitio puede
+            # venir con el resource group en otra capitalizacion.
+            if ($s.properties.serverFarmId -eq $p.id) {
+                $mios += @{
+                    nombre = $s.name
+                    armId  = $s.id
+                    estado = $s.properties.state
+                    host   = $s.properties.defaultHostName
+                    kind   = $s.kind
+                }
+            }
+        }
+        $list += @{
+            nombre     = $p.name
+            armId      = $p.id
+            grupo      = $p.id.Split('/')[4]
+            region     = $p.location
+            kind       = $p.kind
+            sku        = $p.sku.name
+            tier       = $p.sku.tier
+            instancias = $p.sku.capacity
+            sitios     = @($mios | Sort-Object -Property @{ Expression = { $_['nombre'] } })
+        }
+    }
+    $script:aspPlanes[$Sub] = @($list | Sort-Object -Property @{ Expression = { $_['nombre'] } })
+    return $script:aspPlanes[$Sub]
+}
+
+function Handle-AspPlanes {
+    param($context)
+    try {
+        $sub = $context.Request.QueryString['sub']
+        if (-not $sub) {
+            $sub = (Invoke-Az @('account','show','--output','json') | ConvertFrom-Json).id
+        }
+        if ($sub -notmatch '^[0-9a-fA-F-]{36}$') {
+            throw "Parametro 'sub' invalido: se espera el id (GUID) de la suscripcion."
+        }
+        $planes = Get-AspPlanes -Sub $sub -Refresh ($context.Request.QueryString['refresh'] -eq '1')
+        Send-Json $context @{ ok = $true; sub = $sub; planes = @($planes) }
+    } catch {
+        $msg = "$_"
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
+        Send-Json $context @{
+            ok    = $false
+            error = $msg
+            hint  = "Requiere 'az login' activo y lectura (Reader) sobre la suscripcion."
+        } 500
+    }
+}
+
+# -------------------------------------------------------------------------
+# Panel de infraestructura: metricas del plan + metricas y estado de cada
+# sitio del plan, todo en UN /batch de ARM.
+#
+# Nombres de las respuestas (el cliente mapea por 'name'):
+#   plan        -> metricas del App Service Plan
+#   m:<sitio>   -> metricas del sitio
+#   i:<sitio>   -> GET del sitio (estado en vivo, workers, ultimo deploy)
+#
+# Se piden varias agregaciones a la vez y el cliente elige la que aplica a
+# cada metrica: CpuTime y los contadores HTTP son 'total' por bin,
+# MemoryWorkingSet y HttpResponseTime son 'average'. El /batch de ARM admite
+# hasta 20 sub-peticiones; se limita a 8 sitios por plan (1 + 8*2 = 17).
+# -------------------------------------------------------------------------
+$aspMaxSitios = 8
+
+function Handle-AspOverview {
+    param($context)
+    try {
+        $qs = $context.Request.QueryString
+
+        $planId = $qs['plan']
+        if ((-not $planId) -or ($planId -notmatch '^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9._()-]+/providers/Microsoft\.Web/serverfarms/[A-Za-z0-9-]+$')) {
+            throw "Parametro 'plan' ausente o invalido: se espera el id ARM del App Service Plan."
+        }
+        $sub = $planId.Split('/')[2]
+
+        $rango = $qs['rango']
+        if ((-not $rango) -or (-not $rangos.ContainsKey($rango))) { $rango = '24h' }
+        $intervalo = $rangos[$rango].intervalo
+        $duracion  = [Xml.XmlConvert]::ToTimeSpan($rangos[$rango].timespan)
+        $hasta     = [datetime]::UtcNow
+        $desde     = $hasta - $duracion
+
+        $plan = Get-AspPlanes -Sub $sub -Refresh $false | Where-Object { $_.armId -eq $planId } | Select-Object -First 1
+        if (-not $plan) {
+            throw "El plan no esta en la suscripcion $sub (o el cache esta viejo: prueba /api/asp/planes?refresh=1)."
+        }
+
+        # TcpEstablished y los contadores de sockets figuran en las definiciones
+        # pero en planes Linux vienen siempre en 0; BytesSent/BytesReceived si
+        # reportan. Por eso la cuarta tarjeta es de red y no de conexiones.
+        $reqs = @(
+            @{ name = 'plan'; url = (New-ArmMetricsUrl -ResourceId $planId `
+                 -Metrics 'CpuPercentage,MemoryPercentage,HttpQueueLength,BytesSent,BytesReceived' `
+                 -Aggregation 'Average,Maximum,Total' -Interval $intervalo -Desde $desde -Hasta $hasta) }
+        )
+        $sitios   = @($plan.sitios)
+        $omitidos = 0
+        if ($sitios.Count -gt $aspMaxSitios) {
+            $omitidos = $sitios.Count - $aspMaxSitios
+            $sitios   = @($sitios | Select-Object -First $aspMaxSitios)
+        }
+        foreach ($s in $sitios) {
+            $reqs += @{ name = 'm:' + $s.nombre; url = (New-ArmMetricsUrl -ResourceId $s.armId `
+                 -Metrics 'CpuTime,MemoryWorkingSet,Requests,Http2xx,Http4xx,Http5xx,Http101,HttpResponseTime' `
+                 -Aggregation 'Average,Maximum,Total' -Interval $intervalo -Desde $desde -Hasta $hasta) }
+            $reqs += @{ name = 'i:' + $s.nombre; url = ($s.armId + '?api-version=' + $armApiWeb) }
+        }
+
+        $sw  = [Diagnostics.Stopwatch]::StartNew()
+        $raw = Invoke-ArmBatch $reqs
+        $sw.Stop()
+
+        $meta = @{
+            ok             = $true
+            plan           = @{
+                nombre = $plan.nombre; armId = $plan.armId; sku = $plan.sku; tier = $plan.tier
+                instancias = $plan.instancias; kind = $plan.kind; region = $plan.region
+            }
+            sitios         = @($sitios | ForEach-Object { $_.nombre })
+            sitiosOmitidos = $omitidos
+            rango          = $rango
+            intervalo      = $intervalo
+            segundos       = [int]$duracion.TotalSeconds
+            desde          = $desde.ToString('o')
+            hasta          = $hasta.ToString('o')
+            ms             = [int]$sw.ElapsedMilliseconds
+        } | ConvertTo-Json -Depth 5 -Compress
+
+        # Se pega el batch crudo dentro del sobre en vez de reserializarlo.
+        $json = $meta.Substring(0, $meta.Length - 1) + ',"batch":' + $raw + '}'
+        Send-RawJson $context $json
+    } catch {
+        $msg = "$_"
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
+        Send-Json $context @{
+            ok    = $false
+            error = $msg
+            hint  = "Verifica que 'az login' siga activo y que tengas lectura sobre el plan y sus sitios."
+        } 500
+    }
+}
+
 $routes = @{
-    '/api/health'      = ${function:Handle-Health}
-    '/api/token-test'  = ${function:Handle-TokenTest}
-    '/api/ai/subs'     = ${function:Handle-AiSubs}
-    '/api/ai/apps'     = ${function:Handle-AiApps}
-    '/api/ai/overview' = ${function:Handle-AiOverview}
+    '/api/health'       = ${function:Handle-Health}
+    '/api/token-test'   = ${function:Handle-TokenTest}
+    '/api/ai/subs'      = ${function:Handle-AiSubs}
+    '/api/ai/apps'      = ${function:Handle-AiApps}
+    '/api/ai/overview'  = ${function:Handle-AiOverview}
+    '/api/asp/planes'   = ${function:Handle-AspPlanes}
+    '/api/asp/overview' = ${function:Handle-AspOverview}
 }
 
 # =========================================================================

@@ -56,6 +56,8 @@ No hay credenciales en el repo ni en el código. `Invoke-Az` invoca la CLI, y si
 
 **Los tokens nunca se envían al navegador.** `Handle-TokenTest` pide un token y devuelve solo `expiresOn` y `tokenType`. Mantén esa regla en cualquier endpoint nuevo: el token se usa dentro del servidor para llamar a la API de Azure y lo que viaja al cliente son los datos, nunca el bearer.
 
+Hay dos audiencias de token y una sola caché: `Get-AzToken -Resource` guarda uno por recurso en `$script:tokens`. `Get-AiToken` (Application Insights) y `Get-ArmToken` (`management.azure.com`, métricas de plataforma y listado de recursos) son envoltorios de esa función. Si agregas otra API, agrega otro envoltorio, no otra caché.
+
 ### Consultas a Application Insights
 
 Tres reglas que no son negociables si tocas `/api/ai/*`:
@@ -67,6 +69,22 @@ Tres reglas que no son negociables si tocas `/api/ai/*`:
 **La suscripción solo importa para descubrir recursos, no para consultarlos.** La API de consulta resuelve por `appId`, así que `/api/ai/overview` sirve DEV, QA y producción con el mismo token. `/api/ai/subs` solo lista suscripciones del **tenant de la sesión**: la API valida el token por tenant y mostrar las de otro solo produciría 403.
 
 **El JSON de Azure se devuelve crudo.** `Handle-AiOverview` pega la respuesta tal cual dentro del sobre en vez de reserializarla. `ConvertFrom-Json` + `ConvertTo-Json` colapsa las tablas de una sola fila a objeto en vez de arreglo y rompe el frontend.
+
+### Métricas de plataforma (App Service Plan / App Service)
+
+`/api/asp/*` habla con ARM, no con Application Insights, y tiene sus propias reglas:
+
+**Todo va por REST con el token ARM, nunca por `az monitor metrics list`.** Cada invocación de `az` cuesta 2–4 segundos; la API de métricas responde en 400–800 ms por recurso. `az` solo se usa para obtener el token.
+
+**Una vista = un `/batch` de ARM.** `Invoke-ArmBatch` manda N sub-peticiones GET a `management.azure.com/batch` y devuelve el JSON crudo. Las respuestas llevan `name` y **vuelven desordenadas**: el cliente mapea por `name` (`plan`, `m:<sitio>`, `i:<sitio>`). Límite de 20 sub-peticiones, por eso `$aspMaxSitios = 8`. Las URL de las sub-peticiones deben empezar por `/subscriptions/`; cuidado con `"$var?api-version"` en PowerShell, que parsea `$var?` como nombre de variable — usa `"${var}?api-version"`.
+
+**El listado de planes y sitios también es REST**, dos GET en un `/batch` (<1 s) en vez de `az webapp list` + `az appservice plan list` (6–7 s). Cacheado por suscripción en `$script:aspPlanes`; `Handle-AspOverview` resuelve los sitios del plan desde esa caché, así que un plan recién creado exige `?refresh=1`.
+
+**Semántica de las métricas que no se ve en el código:** `CpuTime` del sitio son segundos acumulados por bin, no porcentaje (el cliente lo convierte con `CORES_SKU`); `MemoryPercentage` es del plan y lo comparten todos sus sitios; `TcpEstablished` y los contadores de sockets vienen siempre en 0 en planes Linux (por eso la cuarta tarjeta es de red); `HealthCheckStatus` viene vacío si el sitio no tiene `healthCheckPath`; los bins sin dato traen solo `timeStamp`, y la UI deja hueco en vez de pintar cero. Un sitio detenido reporta ceros, no ausencia de dato. `lastModifiedTimeUtc` llega sin la `Z` final.
+
+**Cadencia propia.** La plataforma publica con 1–3 minutos de retraso; el auto-refresco de esta sección es `max(auto, 60 s)` (`INFRA_MIN_SEG`), no el del panel de AI.
+
+El caso típico es un plan pequeño (por ejemplo **B1 Linux, una instancia, sin autoscale**) compartido por varios sitios. Eso es lo que hace relevante la memoria del plan por encima de cualquier otra métrica.
 
 ### La app monitoreada es Blazor Server con OpenTelemetry
 
@@ -94,4 +112,4 @@ Vanilla puro: sin frameworks, sin bundler, sin archivos externos. CSS y JS viven
 
 ## Roadmap declarado en el README
 
-Overview de Application Insights (requests, % de fallas, latencia), consulta KQL libre, métricas de App Service Plan (CPU, memoria) y de App Service, refresco automático configurable y selector de suscripción/recurso.
+Pendiente: tail de `traces` en vivo, debug de una transacción por `operation_Id` y consola KQL libre. Ya cubierto: overview de Application Insights, refresco automático, selectores de suscripción/recurso/rol y panel de infraestructura (App Service Plan y App Service).
