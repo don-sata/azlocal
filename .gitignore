@@ -17,3 +17,6 @@ Thumbs.db
 *.token
 .secrets
 .env
+
+# Workspace de superpowers (scratch por plan)
+.superpowers/
