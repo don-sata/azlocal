@@ -930,6 +930,67 @@
           ' sitio(s) omitidos: el /batch de ARM admite 20 sub-peticiones.</p>' : '');
     }
 
+    /* ---------------- render: base de datos ---------------- */
+    function renderDb(d) {
+      const cont = $('db-kpis');
+      const info = respuestaArm(d.batch, 'info');
+      const met  = respuestaArm(d.batch, 'met');
+      if (met.error) { pintaError(cont, met.error); return; }
+
+      // Meta del encabezado con el estado en vivo del clúster.
+      const props = (info.content && info.content.properties) || {};
+      const gbTotal = (props.storage && props.storage.sizeGb) || 0;
+      if (!info.error) {
+        const ha = props.highAvailability && props.highAvailability.targetMode;
+        $('db-sku').textContent = ((props.compute && props.compute.tier) || '?') + ' · ' + (gbTotal || '?') +
+          ' GB · v' + (props.serverVersion || '?') + ' · ' + (!ha || ha === 'Disabled' ? 'sin HA' : 'HA ' + ha) +
+          ' · ' + (props.clusterStatus || '?');
+      }
+
+      const cpu  = serieDe(met, 'CpuPercent');
+      const mem  = serieDe(met, 'MemoryPercent');
+      const com  = serieDe(met, 'CommittedMemoryPercent');
+      const sto  = serieDe(met, 'StoragePercent');
+      const used = serieDe(met, 'StorageUsed');
+      const iops = serieDe(met, 'IOPS');
+      const lat  = serieDe(met, 'MongoRequestDurationMs');
+      const tipPct = (p) => dec(p.average, 1) + ' % · máx ' + dec(p.maximum, 0) + ' %';
+      const tipMs  = (p) => dec(p.average, 1) + ' ms · máx ' + dec(p.maximum, 0) + ' ms';
+
+      let html = '';
+      const cpuU = ultimo(cpu, 'average');
+      html += tarjetaInfra('CPU del clúster', nivel(cpuU, 60, 85), dec(cpuU, 1), '%', [
+        ['pico', dec(maximo(cpu, 'maximum'), 0) + ' %', nivel(maximo(cpu, 'maximum'), 60, 85) ? 'warn' : ''],
+        ['promedio', dec(promedio(cpu, 'average'), 1) + ' %']
+      ], sparkLinea(cpu, 'average', { techo: 100, maxCampo: 'maximum', umbral: 85, tip: tipPct }),
+         'Promedio por bin; la traza tenue es el máximo.');
+
+      const memU = ultimo(mem, 'average');
+      html += tarjetaInfra('Memoria', nivel(memU, 70, 85), dec(memU, 1), '%', [
+        ['pico', dec(maximo(mem, 'maximum'), 0) + ' %', nivel(maximo(mem, 'maximum'), 70, 85) ? 'warn' : ''],
+        ['comprometida', dec(ultimo(com, 'average'), 0) + ' %']
+      ], sparkLinea(mem, 'average', { techo: 100, maxCampo: 'maximum', umbral: 85, tip: tipPct }),
+         'Sostenida sobre 85 % = presión de memoria. La comprometida puede superar 100 % y es normal.');
+
+      const stoU  = ultimo(sto, 'average');
+      const usedU = ultimo(used, 'average');
+      const gbBytes = gbTotal * 1024 * 1024 * 1024;
+      html += tarjetaInfra('Almacenamiento', nivel(stoU, 70, 85), dec(stoU, 1), '%', [
+        ['usado', bytes(usedU) + (gbTotal ? ' de ' + gbTotal + ' GB' : '')],
+        ['libre', (gbBytes && tiene(usedU)) ? bytes(gbBytes - usedU) : '—']
+      ], sparkLinea(sto, 'average', { techo: 100, umbral: 85, tip: tipPct }),
+         'El disco del clúster no crece solo: al llegar al tope las escrituras fallan.');
+
+      const latU = ultimo(lat, 'average');
+      html += tarjetaInfra('Latencia del servidor', nivel(latU, 20, 100), dec(latU, 1), 'ms', [
+        ['máx en el rango', dec(maximo(lat, 'maximum'), 0) + ' ms'],
+        ['IOPS promedio', dec(promedio(iops, 'average'), 1)]
+      ], sparkLinea(lat, 'average', { maxCampo: 'maximum', tip: tipMs }),
+         'Promedio del servidor por bin, dominado por las operaciones rápidas. Las lentas están en la tabla.');
+
+      cont.innerHTML = html;
+    }
+
     /* ---------------- plataforma: "hace S s" ----------------
        Un solo helper para Infraestructura, Base de datos y Service Bus. */
     let ultimoMsInfra = null, ultimoMsMongo = null, ultimoMsSb = null;
@@ -971,6 +1032,40 @@
       } finally {
         cargandoInfra = false;
       }
+    }
+
+    async function refrescarMongo() {
+      if (cargandoMongo || !estado.cluster) return;
+      cargandoMongo = true;
+      $('db-meta').textContent = 'consultando…';
+      const q = new URLSearchParams({ cluster: estado.cluster, rango: estado.rango });
+      try {
+        const r = await fetch('/api/mongo/overview?' + q.toString());
+        const d = await r.json();
+        if (!d.ok) {
+          pintaError($('db-kpis'), d.error + (d.hint ? '\n\n' + d.hint : ''));
+          $('db-meta').textContent = 'error';
+          return;
+        }
+        renderDb(d);
+        ultimaMongo = Date.now();
+        ultimoMsMongo = d.ms;
+        tickSeccion('db-meta', ultimaMongo, ultimoMsMongo);
+      } catch (e) {
+        pintaError($('db-kpis'), 'Error de red: ' + e.message);
+        $('db-meta').textContent = 'sin conexión con el servidor';
+      } finally {
+        cargandoMongo = false;
+      }
+    }
+
+    // Las tres secciones de plataforma comparten cadencia (max(auto, 60 s)):
+    // Azure publica sus metricas con 1-3 min de retraso y el servidor es de
+    // un solo hilo. El navegador dispara los fetch en paralelo; el servidor
+    // los atiende uno por uno.
+    function refrescarPlataforma() {
+      refrescarInfra();
+      refrescarMongo();
     }
 
     async function cargarPlanes() {
@@ -1243,7 +1338,7 @@
       const seg = parseInt(estado.auto, 10);
       if (seg > 0) {
         timerAuto  = setInterval(refrescar, seg * 1000);
-        timerInfra = setInterval(refrescarInfra, Math.max(seg, INFRA_MIN_SEG) * 1000);
+        timerInfra = setInterval(refrescarPlataforma, Math.max(seg, INFRA_MIN_SEG) * 1000);
       }
     }
 
@@ -1259,7 +1354,8 @@
       guardarEstado();
       if (await cargarApps()) refrescar();
       if (await cargarPlanes()) refrescarInfra();
-      await cargarRecursos();
+      const rec = await cargarRecursos();
+      if (rec.mongo) refrescarMongo();
     });
     $('sel-app').addEventListener('change', (e) => {
       estado.app = e.target.value; guardarEstado(); actualizarLinkPortal(); refrescar();
@@ -1268,7 +1364,7 @@
       estado.rol = e.target.value; guardarEstado(); refrescar();
     });
     $('sel-rango').addEventListener('change', (e) => {
-      estado.rango = e.target.value; guardarEstado(); refrescar(); refrescarInfra();
+      estado.rango = e.target.value; guardarEstado(); refrescar(); refrescarPlataforma();
     });
     $('sel-auto').addEventListener('change', (e) => {
       estado.auto = e.target.value; guardarEstado(); programarAuto();
@@ -1277,12 +1373,12 @@
       estado.plan = e.target.value; guardarEstado(); pintarPlan(); refrescarInfra();
     });
     $('sel-cluster').addEventListener('change', (e) => {
-      estado.cluster = e.target.value; guardarEstado(); pintarCluster();
+      estado.cluster = e.target.value; guardarEstado(); pintarCluster(); refrescarMongo();
     });
     $('sel-ns').addEventListener('change', (e) => {
       estado.ns = e.target.value; guardarEstado(); pintarNs();
     });
-    $('btn-refrescar').addEventListener('click', () => { refrescar(); refrescarInfra(); });
+    $('btn-refrescar').addEventListener('click', () => { refrescar(); refrescarPlataforma(); });
 
     $('btn-ruido-guardar').addEventListener('click', () => {
       estado.ruido = $('ruido-texto').value.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -1342,7 +1438,8 @@
       await cargarSubs();
       if (await cargarApps()) refrescar();
       if (await cargarPlanes()) refrescarInfra();
-      await cargarRecursos();
+      const rec = await cargarRecursos();
+      if (rec.mongo) refrescarMongo();
     })();
   })();
   </script>
