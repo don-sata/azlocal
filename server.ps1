@@ -844,6 +844,73 @@ function Handle-MongoOverview {
     }
 }
 
+# -------------------------------------------------------------------------
+# Panel "Service Bus": GET del namespace, listado de colas y metricas por
+# cola, en UN /batch.
+#
+# Nombres de las respuestas (el cliente mapea por 'name'):
+#   info  -> GET del namespace (sku, estado)
+#   colas -> GET /queues: contadores EN VIVO (activos, dead-letter,
+#            programados, tamano, ultimo acceso), sin el retraso de 1-3 min
+#            de las metricas. accessedAt = 0001-01-01 significa nunca.
+#   met   -> metricas del namespace partidas por cola ($filter=EntityName).
+#            Solo vienen series de las colas con datos en el rango: una
+#            cola sin serie es cero trafico, no error. Solo se piden las
+#            seis metricas que la UI pinta; los contadores en vivo salen
+#            de 'colas'.
+#
+# Si /queues trae nextLink (mas de 100 colas) se ignora: hay 4 por namespace.
+# -------------------------------------------------------------------------
+function Handle-SbOverview {
+    param($context)
+    try {
+        $qs = $context.Request.QueryString
+
+        $nsId = $qs['ns']
+        if ((-not $nsId) -or ($nsId -notmatch '^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9._()-]+/providers/Microsoft\.ServiceBus/namespaces/[A-Za-z0-9-]+$')) {
+            throw "Parametro 'ns' ausente o invalido: se espera el id ARM del namespace de Service Bus."
+        }
+        $r = Get-RangoArm $qs['rango']
+
+        # El filtro por dimension va en comillas simples: entre comillas
+        # dobles PowerShell interpolaria $filter como variable. El /batch
+        # acepta los espacios sin codificar.
+        $metUrl = (New-ArmMetricsUrl -ResourceId $nsId `
+            -Metrics 'DeadletteredMessages,IncomingMessages,OutgoingMessages,ServerErrors,UserErrors,ThrottledRequests' `
+            -Aggregation 'Average,Maximum,Total' -Interval $r.intervalo -Desde $r.desde -Hasta $r.hasta) +
+            '&$filter=EntityName eq ''*'''
+
+        $reqs = @(
+            @{ name = 'info';  url = ($nsId + '?api-version=' + $armApiSb) }
+            @{ name = 'colas'; url = ($nsId + '/queues?api-version=' + $armApiSb) }
+            @{ name = 'met';   url = $metUrl }
+        )
+
+        $sw  = [Diagnostics.Stopwatch]::StartNew()
+        $raw = Invoke-ArmBatch $reqs
+        $sw.Stop()
+
+        Send-Sobre $context @{
+            ok        = $true
+            ns        = $nsId
+            rango     = $r.rango
+            intervalo = $r.intervalo
+            segundos  = $r.segundos
+            desde     = $r.desde.ToString('o')
+            hasta     = $r.hasta.ToString('o')
+            ms        = [int]$sw.ElapsedMilliseconds
+        } $raw
+    } catch {
+        $msg = "$_"
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
+        Send-Json $context @{
+            ok    = $false
+            error = $msg
+            hint  = "Verifica que 'az login' siga activo y que tengas lectura sobre el namespace."
+        } 500
+    }
+}
+
 $routes = @{
     '/api/health'          = ${function:Handle-Health}
     '/api/token-test'      = ${function:Handle-TokenTest}
@@ -854,6 +921,7 @@ $routes = @{
     '/api/asp/overview'    = ${function:Handle-AspOverview}
     '/api/datos/recursos'  = ${function:Handle-DatosRecursos}
     '/api/mongo/overview'  = ${function:Handle-MongoOverview}
+    '/api/sb/overview'     = ${function:Handle-SbOverview}
 }
 
 # =========================================================================
