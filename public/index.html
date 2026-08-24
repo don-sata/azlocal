@@ -991,6 +991,157 @@
       cont.innerHTML = html;
     }
 
+    /* ---------------- render: service bus ---------------- */
+    /* Métricas pedidas con $filter=EntityName: una serie por cola, con la cola
+       en timeseries[].metadatavalues. Devuelve { '<cola>': data[] }. Solo hay
+       series de las colas con datos en el rango: ausencia = cero tráfico. */
+    function seriesPorEntidad(resp, metrica) {
+      const out = {};
+      if (resp.error) return out;
+      const m = ((resp.content && resp.content.value) || []).find((x) => x.name && x.name.value === metrica);
+      ((m && m.timeseries) || []).forEach((ts) => {
+        const md = (ts.metadatavalues || []).find((v) => v.name && v.name.value === 'EntityName');
+        if (md && md.value) out[md.value] = ts.data || [];
+      });
+      return out;
+    }
+
+    /* Suma todas las series de un mapa por índice de bin (comparten
+       timestamps). Devuelve una serie con la forma de las de ARM para poder
+       pintarla con sparkLinea. Bins sin dato en ninguna serie quedan en null. */
+    function sumaPorBin(mapa, campo) {
+      const series = Object.values(mapa).filter((s) => s && s.length);
+      if (!series.length) return [];
+      const base = series.reduce((a, s) => (s.length > a.length ? s : a), series[0]);
+      return base.map((p, i) => {
+        let v = null;
+        series.forEach((s) => { const q = s[i]; if (q && tiene(q[campo])) v = (v || 0) + q[campo]; });
+        const o = { timeStamp: p.timeStamp }; o[campo] = v; return o;
+      });
+    }
+
+    /* 'P14D' → '14 d', 'PT1M' → '1 min', 'PT5H30M' → '5 h 30 min'. */
+    function durIso(v) {
+      const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(v || '');
+      if (!m) return v || '?';
+      const partes = [];
+      if (m[1]) partes.push(m[1] + ' d');
+      if (m[2]) partes.push(m[2] + ' h');
+      if (m[3]) partes.push(m[3] + ' min');
+      if (m[4]) partes.push(m[4] + ' s');
+      return partes.join(' ') || '0';
+    }
+    const nunca = (iso) => !iso || String(iso).startsWith('0001-01-01');
+
+    function renderSb(d) {
+      const cont  = $('sb-kpis');
+      const info  = respuestaArm(d.batch, 'info');
+      const colas = respuestaArm(d.batch, 'colas');
+      const met   = respuestaArm(d.batch, 'met');
+
+      if (!info.error) {
+        const p = info.content || {};
+        $('sb-sku').textContent = ((p.sku && p.sku.name) || '?') + ' · ' +
+          ((p.properties && p.properties.status) || '?') + ' · ' + (p.location || '');
+      }
+
+      const lista = (!colas.error && colas.content && colas.content.value) || [];
+      const cd = (c) => ((c.properties || {}).countDetails || {});
+      const dlqVivo = lista.reduce((a, c) => a + (cd(c).deadLetterMessageCount || 0), 0);
+      const actVivo = lista.reduce((a, c) => a + (cd(c).activeMessageCount || 0), 0);
+
+      const inn  = seriesPorEntidad(met, 'IncomingMessages');
+      const out  = seriesPorEntidad(met, 'OutgoingMessages');
+      const dlq  = seriesPorEntidad(met, 'DeadletteredMessages');
+      const eSrv = seriesPorEntidad(met, 'ServerErrors');
+      const eUsr = seriesPorEntidad(met, 'UserErrors');
+      const eThr = seriesPorEntidad(met, 'ThrottledRequests');
+
+      let html = '';
+      if (met.error) {
+        html += '<div class="error">' + esc(met.error) + '</div>';
+      } else {
+        const tipN = (p) => num(p.total) + ' en el bin';
+
+        const sIn = sumaPorBin(inn, 'total');
+        html += tarjetaInfra('Entrantes', '', num(suma(sIn, 'total')), 'en el rango', [
+          ['pico por bin', num(maximo(sIn, 'total'))],
+          ['último bin', num(ultimo(sIn, 'total'))]
+        ], sparkLinea(sIn, 'total', { tip: tipN }), 'Mensajes recibidos por el namespace, todas las colas.');
+
+        const sOut = sumaPorBin(out, 'total');
+        html += tarjetaInfra('Salientes', '', num(suma(sOut, 'total')), 'en el rango', [
+          ['pico por bin', num(maximo(sOut, 'total'))],
+          ['último bin', num(ultimo(sOut, 'total'))]
+        ], sparkLinea(sOut, 'total', { tip: tipN }), 'Mensajes entregados a consumidores.');
+
+        const sDlq = sumaPorBin(dlq, 'average');
+        const dlqMax = Object.values(dlq).reduce((a, s) => Math.max(a, maximo(s, 'maximum') || 0), 0);
+        html += tarjetaInfra('Dead-letter', nivel(dlqVivo, 1, 50), num(dlqVivo), 'ahora', [
+          ['máx en el rango', num(dlqMax)],
+          ['activos ahora', num(actVivo)]
+        ], sparkLinea(sDlq, 'average', { tip: (p) => dec(p.average, 0) + ' en dead-letter' }),
+           colas.error ? 'Sin listado de colas: ' + esc(colas.error)
+                       : 'Contador en vivo del listado de colas; la línea es la métrica, con retraso.');
+
+        const nSrv = suma(sumaPorBin(eSrv, 'total'), 'total');
+        const nUsr = suma(sumaPorBin(eUsr, 'total'), 'total');
+        const nThr = suma(sumaPorBin(eThr, 'total'), 'total');
+        const sErr = sumaPorBin({ s: sumaPorBin(eSrv, 'total'), u: sumaPorBin(eUsr, 'total'), t: sumaPorBin(eThr, 'total') }, 'total');
+        html += tarjetaInfra('Errores', (nSrv + nThr) > 0 ? 'alerta' : (nUsr > 0 ? 'aviso' : ''),
+          num(nSrv + nUsr + nThr), 'en el rango', [
+          ['servidor', num(nSrv), nSrv > 0 ? 'bad' : ''],
+          ['usuario', num(nUsr), nUsr > 0 ? 'warn' : ''],
+          ['throttled', num(nThr), nThr > 0 ? 'bad' : '']
+        ], sparkLinea(sErr, 'total', { tip: (p) => num(p.total) + ' errores en el bin' }),
+           'Usuario = peticiones rechazadas (404, lock perdido…); servidor y throttled son de la plataforma.');
+      }
+      cont.innerHTML = html;
+      renderSbColas(lista, colas.error, inn, out);
+    }
+
+    function renderSbColas(lista, error, inn, out) {
+      const cont = $('sb-colas');
+      if (error) { pintaError(cont, error); return; }
+      if (!lista.length) { cont.innerHTML = '<p class="vacio">Este namespace no tiene colas.</p>'; return; }
+
+      const filas = lista.slice().sort((a, b) => a.name.localeCompare(b.name)).map((c) => {
+        const p   = c.properties || {};
+        const cd  = p.countDetails || {};
+        const act = cd.activeMessageCount || 0;
+        const dl  = cd.deadLetterMessageCount || 0;
+        const maxB = (p.maxSizeInMegabytes || 0) * 1024 * 1024;
+        const pctT = maxB ? ((p.sizeInBytes || 0) / maxB) * 100 : null;
+        const entr = inn[c.name] ? num(suma(inn[c.name], 'total')) : '—';
+        const sal  = out[c.name] ? num(suma(out[c.name], 'total')) : '—';
+        const detalle = 'TTL ' + durIso(p.defaultMessageTimeToLive) + ' · lock ' + durIso(p.lockDuration) +
+                        ' · máx ' + (p.maxDeliveryCount || '?') + ' entregas';
+        return '<tr>' +
+          '<td class="mono" title="' + esc(detalle) + '"><span class="estado ' +
+            (p.status === 'Active' ? 'on' : 'off') + '"></span>' + esc(c.name) + '</td>' +
+          '<td>' + esc(p.status || '?') + '</td>' +
+          '<td class="n ' + (act >= 100 ? 'warn' : '') + '">' + num(act) + '</td>' +
+          '<td class="n ' + (dl > 0 ? 'bad' : '') + '">' + num(dl) + '</td>' +
+          '<td class="n">' + num(cd.scheduledMessageCount || 0) + '</td>' +
+          '<td class="n ' + (pctT >= 85 ? 'bad' : pctT >= 70 ? 'warn' : '') + '">' + bytes(p.sizeInBytes || 0) +
+            (pctT !== null ? ' <span class="meta">(' + dec(pctT, 1) + ' %)</span>' : '') + '</td>' +
+          '<td class="n">' + entr + '</td>' +
+          '<td class="n">' + sal + '</td>' +
+          '<td class="n" title="' + (nunca(p.accessedAt) ? '' : esc(hora(p.accessedAt))) + '">' +
+            (nunca(p.accessedAt) ? 'nunca' : esc(hace(p.accessedAt))) + '</td>' +
+          '</tr>';
+      }).join('');
+
+      cont.innerHTML =
+        '<table><thead><tr>' +
+        '<th>Cola</th><th>Estado</th>' +
+        '<th style="text-align:right">Activos</th><th style="text-align:right">Dead-letter</th>' +
+        '<th style="text-align:right">Programados</th><th style="text-align:right">Tamaño</th>' +
+        '<th style="text-align:right">Entrantes</th><th style="text-align:right">Salientes</th>' +
+        '<th style="text-align:right">Último acceso</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>';
+    }
+
     /* ---------------- plataforma: "hace S s" ----------------
        Un solo helper para Infraestructura, Base de datos y Service Bus. */
     let ultimoMsInfra = null, ultimoMsMongo = null, ultimoMsSb = null;
@@ -1059,6 +1210,32 @@
       }
     }
 
+    async function refrescarSb() {
+      if (cargandoSb || !estado.ns) return;
+      cargandoSb = true;
+      $('sb-meta').textContent = 'consultando…';
+      const q = new URLSearchParams({ ns: estado.ns, rango: estado.rango });
+      try {
+        const r = await fetch('/api/sb/overview?' + q.toString());
+        const d = await r.json();
+        if (!d.ok) {
+          pintaError($('sb-kpis'), d.error + (d.hint ? '\n\n' + d.hint : ''));
+          $('sb-colas').innerHTML = '';
+          $('sb-meta').textContent = 'error';
+          return;
+        }
+        renderSb(d);
+        ultimaSb = Date.now();
+        ultimoMsSb = d.ms;
+        tickSeccion('sb-meta', ultimaSb, ultimoMsSb);
+      } catch (e) {
+        pintaError($('sb-kpis'), 'Error de red: ' + e.message);
+        $('sb-meta').textContent = 'sin conexión con el servidor';
+      } finally {
+        cargandoSb = false;
+      }
+    }
+
     // Las tres secciones de plataforma comparten cadencia (max(auto, 60 s)):
     // Azure publica sus metricas con 1-3 min de retraso y el servidor es de
     // un solo hilo. El navegador dispara los fetch en paralelo; el servidor
@@ -1066,6 +1243,7 @@
     function refrescarPlataforma() {
       refrescarInfra();
       refrescarMongo();
+      refrescarSb();
     }
 
     async function cargarPlanes() {
@@ -1356,6 +1534,7 @@
       if (await cargarPlanes()) refrescarInfra();
       const rec = await cargarRecursos();
       if (rec.mongo) refrescarMongo();
+      if (rec.sb) refrescarSb();
     });
     $('sel-app').addEventListener('change', (e) => {
       estado.app = e.target.value; guardarEstado(); actualizarLinkPortal(); refrescar();
@@ -1376,7 +1555,7 @@
       estado.cluster = e.target.value; guardarEstado(); pintarCluster(); refrescarMongo();
     });
     $('sel-ns').addEventListener('change', (e) => {
-      estado.ns = e.target.value; guardarEstado(); pintarNs();
+      estado.ns = e.target.value; guardarEstado(); pintarNs(); refrescarSb();
     });
     $('btn-refrescar').addEventListener('click', () => { refrescar(); refrescarPlataforma(); });
 
@@ -1440,6 +1619,7 @@
       if (await cargarPlanes()) refrescarInfra();
       const rec = await cargarRecursos();
       if (rec.mongo) refrescarMongo();
+      if (rec.sb) refrescarSb();
     })();
   })();
   </script>
