@@ -65,6 +65,20 @@ function Invoke-Az {
     return ($out -join "`n")
 }
 
+# Suscripcion pedida en ?sub=<guid>; si falta, la activa de la sesion az.
+# Lo comparten los endpoints de descubrimiento por suscripcion.
+function Resolve-Sub {
+    param($context)
+    $sub = $context.Request.QueryString['sub']
+    if (-not $sub) {
+        $sub = (Invoke-Az @('account','show','--output','json') | ConvertFrom-Json).id
+    }
+    if ($sub -notmatch '^[0-9a-fA-F-]{36}$') {
+        throw "Parametro 'sub' invalido: se espera el id (GUID) de la suscripcion."
+    }
+    return $sub
+}
+
 # -------------------------------------------------------------------------
 # Tokens de Azure cacheados en memoria, uno por recurso (audiencia).
 #
@@ -562,13 +576,7 @@ function Get-AspPlanes {
 function Handle-AspPlanes {
     param($context)
     try {
-        $sub = $context.Request.QueryString['sub']
-        if (-not $sub) {
-            $sub = (Invoke-Az @('account','show','--output','json') | ConvertFrom-Json).id
-        }
-        if ($sub -notmatch '^[0-9a-fA-F-]{36}$') {
-            throw "Parametro 'sub' invalido: se espera el id (GUID) de la suscripcion."
-        }
+        $sub = Resolve-Sub $context
         $planes = Get-AspPlanes -Sub $sub -Refresh ($context.Request.QueryString['refresh'] -eq '1')
         Send-Json $context @{ ok = $true; sub = $sub; planes = @($planes) }
     } catch {
@@ -745,13 +753,7 @@ function Get-DatosRecursos {
 function Handle-DatosRecursos {
     param($context)
     try {
-        $sub = $context.Request.QueryString['sub']
-        if (-not $sub) {
-            $sub = (Invoke-Az @('account','show','--output','json') | ConvertFrom-Json).id
-        }
-        if ($sub -notmatch '^[0-9a-fA-F-]{36}$') {
-            throw "Parametro 'sub' invalido: se espera el id (GUID) de la suscripcion."
-        }
+        $sub = Resolve-Sub $context
         $rec = Get-DatosRecursos -Sub $sub -Refresh ($context.Request.QueryString['refresh'] -eq '1')
         Send-Json $context @{
             ok         = $true
@@ -771,14 +773,14 @@ function Handle-DatosRecursos {
 }
 
 $routes = @{
-    '/api/health'       = ${function:Handle-Health}
-    '/api/token-test'   = ${function:Handle-TokenTest}
-    '/api/ai/subs'      = ${function:Handle-AiSubs}
-    '/api/ai/apps'      = ${function:Handle-AiApps}
-    '/api/ai/overview'  = ${function:Handle-AiOverview}
-    '/api/asp/planes'   = ${function:Handle-AspPlanes}
-    '/api/asp/overview' = ${function:Handle-AspOverview}
-    '/api/datos/recursos' = ${function:Handle-DatosRecursos}
+    '/api/health'          = ${function:Handle-Health}
+    '/api/token-test'      = ${function:Handle-TokenTest}
+    '/api/ai/subs'         = ${function:Handle-AiSubs}
+    '/api/ai/apps'         = ${function:Handle-AiApps}
+    '/api/ai/overview'     = ${function:Handle-AiOverview}
+    '/api/asp/planes'      = ${function:Handle-AspPlanes}
+    '/api/asp/overview'    = ${function:Handle-AspOverview}
+    '/api/datos/recursos'  = ${function:Handle-DatosRecursos}
 }
 
 # =========================================================================
