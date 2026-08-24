@@ -153,6 +153,10 @@
     /* ---------- infraestructura ---------- */
     section.card > h2 select { text-transform: none; letter-spacing: 0; font-size: 12px; padding: 3px 8px; }
     section.card > h2 .crece { flex: 1; }
+    section.card > h3 {
+      margin: 16px 0 8px; font-size: 12px; color: var(--muted); font-weight: 600;
+      display: flex; align-items: center; gap: 10px;
+    }
     .linea { width: 100%; height: 56px; display: block; margin-top: 10px; }
     .linea path.area { fill: var(--accent); opacity: .07; }
     .linea path.traza { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
@@ -277,6 +281,48 @@
       </p>
     </section>
 
+    <!-- ============ BASE DE DATOS ============ -->
+    <section class="card">
+      <h2>
+        Base de datos
+        <select id="sel-cluster" title="Clúster de Cosmos DB for MongoDB vCore"><option>cargando…</option></select>
+        <span id="db-sku" class="meta"></span>
+        <span class="crece"></span>
+        <span id="db-meta" class="meta"></span>
+        <a id="link-cluster" class="meta" href="#" target="_blank" rel="noopener" hidden>clúster en el portal ↗</a>
+      </h2>
+      <div id="db-kpis" class="grid-kpi"><p class="cargando">Consultando…</p></div>
+      <h3>Operaciones por colección <span id="db-ops-meta" class="meta"></span></h3>
+      <div id="db-ops" class="tabla-scroll"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Las tarjetas son métricas de plataforma del clúster (Azure Monitor). Si varios ambientes
+        comparten un clúster sin alta disponibilidad, un reinicio por memoria los corta
+        a todos a la vez. La latencia de plataforma es el promedio del servidor y la dominan
+        las operaciones rápidas; las consultas lentas se ven en la tabla, que sale de las
+        dependencias <code>mongodb</code> de Application Insights del recurso elegido arriba.
+      </p>
+    </section>
+
+    <!-- ============ SERVICE BUS ============ -->
+    <section class="card">
+      <h2>
+        Service Bus
+        <select id="sel-ns" title="Namespace de Service Bus"><option>cargando…</option></select>
+        <span id="sb-sku" class="meta"></span>
+        <span class="crece"></span>
+        <span id="sb-meta" class="meta"></span>
+        <a id="link-ns" class="meta" href="#" target="_blank" rel="noopener" hidden>namespace en el portal ↗</a>
+      </h2>
+      <div id="sb-kpis" class="grid-kpi"><p class="cargando">Consultando…</p></div>
+      <div id="sb-colas" class="tabla-scroll" style="margin-top:14px"><p class="cargando">Consultando…</p></div>
+      <p class="ayuda">
+        Los contadores de la tabla son en vivo; las tarjetas de tráfico llegan con 1–3 minutos de
+        retraso, como el resto de métricas de plataforma. Dead-letter distinto de cero
+        son mensajes que la app no pudo procesar tras
+        <code>maxDeliveryCount</code> intentos: no se reintentan solos.
+      </p>
+    </section>
+
     <!-- ============ PAGINAS ============ -->
     <section class="card">
       <h2>Páginas y endpoints</h2>
@@ -346,7 +392,7 @@
 
     const CLAVE = 'monitor.estado.v2';
     const estado = Object.assign(
-      { sub: '', app: '', rol: '', rango: '24h', auto: '0', plan: '', ruido: RUIDO_DEFECTO.slice() },
+      { sub: '', app: '', rol: '', rango: '24h', auto: '0', plan: '', cluster: '', ns: '', ruido: RUIDO_DEFECTO.slice() },
       leerEstado()
     );
     let subs = [];
@@ -358,6 +404,11 @@
     let timerInfra = null;
     let ultimaCarga = null;
     let ultimaInfra = null;
+    const recursos = { clusters: [], namespaces: [] };
+    let cargandoMongo = false;
+    let cargandoSb = false;
+    let ultimaMongo = null;
+    let ultimaSb = null;
 
     // La plataforma publica las metricas con 1-3 min de retraso: refrescar
     // infraestructura mas seguido que esto solo gasta tiempo del servidor.
@@ -879,14 +930,21 @@
           ' sitio(s) omitidos: el /batch de ARM admite 20 sub-peticiones.</p>' : '');
     }
 
-    /* ---------------- infraestructura: carga ---------------- */
-    let ultimoMsInfra = null;
-    function tickInfra() {
-      if (!ultimaInfra) return;
-      const seg = Math.round((Date.now() - ultimaInfra) / 1000);
-      $('infra-meta').textContent = 'ARM respondió en ' + num(ultimoMsInfra) + ' ms · hace ' + seg + ' s';
+    /* ---------------- plataforma: "hace S s" ----------------
+       Un solo helper para Infraestructura, Base de datos y Service Bus. */
+    let ultimoMsInfra = null, ultimoMsMongo = null, ultimoMsSb = null;
+    function tickSeccion(idMeta, ultima, ms) {
+      if (!ultima) return;
+      const seg = Math.round((Date.now() - ultima) / 1000);
+      $(idMeta).textContent = 'ARM respondió en ' + num(ms) + ' ms · hace ' + seg + ' s';
     }
-    setInterval(() => { if (!cargandoInfra) tickInfra(); }, 1000);
+    setInterval(() => {
+      if (!cargandoInfra) tickSeccion('infra-meta', ultimaInfra, ultimoMsInfra);
+      if (!cargandoMongo) tickSeccion('db-meta', ultimaMongo, ultimoMsMongo);
+      if (!cargandoSb)    tickSeccion('sb-meta', ultimaSb, ultimoMsSb);
+    }, 1000);
+
+    /* ---------------- infraestructura: carga ---------------- */
 
     async function refrescarInfra() {
       if (cargandoInfra || !estado.plan) return;
@@ -906,7 +964,7 @@
         renderInfraSitios(d);
         ultimaInfra = Date.now();
         ultimoMsInfra = d.ms;
-        tickInfra();
+        tickSeccion('infra-meta', ultimaInfra, ultimoMsInfra);
       } catch (e) {
         pintaError($('infra-kpis'), 'Error de red: ' + e.message);
         $('infra-meta').textContent = 'sin conexión con el servidor';
@@ -958,6 +1016,95 @@
       const link = $('link-plan');
       if (p) {
         link.href = 'https://portal.azure.com/#@/resource' + p.armId + '/overview';
+        link.hidden = false;
+      } else {
+        link.hidden = true;
+      }
+    }
+
+    /* ---------------- base de datos + service bus: recursos ---------------- */
+    async function cargarRecursos() {
+      const selC = $('sel-cluster'), selN = $('sel-ns');
+      selC.innerHTML = '<option>cargando…</option>';
+      selN.innerHTML = '<option>cargando…</option>';
+      try {
+        const q = estado.sub ? '?sub=' + encodeURIComponent(estado.sub) : '';
+        const d = await (await fetch('/api/datos/recursos' + q)).json();
+        if (!d.ok) {
+          selC.innerHTML = '<option>error</option>';
+          selN.innerHTML = '<option>error</option>';
+          const msg = d.error + (d.hint ? '\n\n' + d.hint : '');
+          pintaError($('db-kpis'), msg);
+          pintaError($('sb-kpis'), msg);
+          $('db-ops').innerHTML = '';
+          $('sb-colas').innerHTML = '';
+          return { mongo: false, sb: false };
+        }
+        recursos.clusters   = [].concat(d.clusters   || []).filter(Boolean);
+        recursos.namespaces = [].concat(d.namespaces || []).filter(Boolean);
+
+        let mongo = true;
+        if (!recursos.clusters.length) {
+          selC.innerHTML = '<option>sin clústeres</option>';
+          estado.cluster = '';
+          $('db-kpis').innerHTML = '<p class="vacio">Esta suscripción no tiene clústeres de Cosmos DB for MongoDB vCore.</p>';
+          mongo = false;
+        } else {
+          if (!recursos.clusters.some((c) => c.armId === estado.cluster)) estado.cluster = recursos.clusters[0].armId;
+          selC.innerHTML = recursos.clusters.map((c) =>
+            '<option value="' + esc(c.armId) + '"' + (c.armId === estado.cluster ? ' selected' : '') + '>' +
+            esc(c.nombre) + ' (' + esc(c.tier || '?') + ')</option>').join('');
+          selC.value = estado.cluster;
+        }
+
+        let sb = true;
+        if (!recursos.namespaces.length) {
+          selN.innerHTML = '<option>sin namespaces</option>';
+          estado.ns = '';
+          $('sb-kpis').innerHTML = '<p class="vacio">Esta suscripción no tiene namespaces de Service Bus.</p>';
+          $('sb-colas').innerHTML = '';
+          sb = false;
+        } else {
+          if (!recursos.namespaces.some((n) => n.armId === estado.ns)) estado.ns = recursos.namespaces[0].armId;
+          selN.innerHTML = recursos.namespaces.map((n) =>
+            '<option value="' + esc(n.armId) + '"' + (n.armId === estado.ns ? ' selected' : '') + '>' +
+            esc(n.nombre) + ' (' + esc(n.sku || '?') + ')</option>').join('');
+          selN.value = estado.ns;
+        }
+        guardarEstado();
+        pintarCluster();
+        pintarNs();
+        return { mongo, sb };
+      } catch {
+        selC.innerHTML = '<option>sin servidor</option>';
+        selN.innerHTML = '<option>sin servidor</option>';
+        return { mongo: false, sb: false };
+      }
+    }
+
+    // Meta del encabezado desde la caché del selector; renderDb lo vuelve a
+    // pintar con el estado en vivo de cada refresco.
+    function pintarCluster() {
+      const c = recursos.clusters.find((x) => x.armId === estado.cluster);
+      $('db-sku').textContent = c
+        ? (c.tier + ' · ' + c.almacenamientoGb + ' GB · v' + c.version + ' · ' +
+           (c.ha === 'Disabled' ? 'sin HA' : 'HA ' + c.ha) + ' · ' + c.estado)
+        : '';
+      const link = $('link-cluster');
+      if (c) {
+        link.href = 'https://portal.azure.com/#@/resource' + c.armId + '/overview';
+        link.hidden = false;
+      } else {
+        link.hidden = true;
+      }
+    }
+
+    function pintarNs() {
+      const n = recursos.namespaces.find((x) => x.armId === estado.ns);
+      $('sb-sku').textContent = n ? (n.sku + ' · ' + n.estado + ' · ' + n.region) : '';
+      const link = $('link-ns');
+      if (n) {
+        link.href = 'https://portal.azure.com/#@/resource' + n.armId + '/overview';
         link.hidden = false;
       } else {
         link.hidden = true;
@@ -1106,10 +1253,13 @@
       estado.app = '';
       estado.rol = '';
       estado.plan = '';
+      estado.cluster = '';
+      estado.ns = '';
       $('sel-rol').innerHTML = '<option value="">todos los roles</option>';
       guardarEstado();
       if (await cargarApps()) refrescar();
       if (await cargarPlanes()) refrescarInfra();
+      await cargarRecursos();
     });
     $('sel-app').addEventListener('change', (e) => {
       estado.app = e.target.value; guardarEstado(); actualizarLinkPortal(); refrescar();
@@ -1125,6 +1275,12 @@
     });
     $('sel-plan').addEventListener('change', (e) => {
       estado.plan = e.target.value; guardarEstado(); pintarPlan(); refrescarInfra();
+    });
+    $('sel-cluster').addEventListener('change', (e) => {
+      estado.cluster = e.target.value; guardarEstado(); pintarCluster();
+    });
+    $('sel-ns').addEventListener('change', (e) => {
+      estado.ns = e.target.value; guardarEstado(); pintarNs();
     });
     $('btn-refrescar').addEventListener('click', () => { refrescar(); refrescarInfra(); });
 
@@ -1186,6 +1342,7 @@
       await cargarSubs();
       if (await cargarApps()) refrescar();
       if (await cargarPlanes()) refrescarInfra();
+      await cargarRecursos();
     })();
   })();
   </script>
