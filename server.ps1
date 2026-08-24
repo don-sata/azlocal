@@ -340,16 +340,39 @@ union (requests | project rol=cloud_RoleName), (dependencies | project rol=cloud
 | take 20
 "@
 
+    # Cada comando a Mongo es una dependencia type == "mongodb" con
+    # name = "<operacion> <coleccion>" (OpenTelemetry). Sin filtro de ruido a
+    # proposito: la tabla debe reflejar todo lo que la app le pide a la base.
+    # itemCount es siempre 1, asi que count() es exacto.
+    $qMongo = @"
+dependencies
+$roleReq
+| where type == "mongodb"
+| summarize llamadas=count(), fallas=countif(success == false), p50=round(percentile(duration,50),1), p95=round(percentile(duration,95),1), maxima=round(max(duration),0), ultima=max(timestamp) by name
+| order by llamadas desc
+| take 20
+"@
+
+    # 'take 20' trunca la tabla y el p95 global no se deriva de las filas.
+    $qMongoTotal = @"
+dependencies
+$roleReq
+| where type == "mongodb"
+| summarize llamadas=count(), fallas=countif(success == false), p95=round(percentile(duration,95),1), lentas=countif(duration > 1000)
+"@
+
     return @(
-        @{ id = 'fallas';     query = $qFallas    }
-        @{ id = 'serie';      query = $qSerie     }
-        @{ id = 'kpi_http';   query = $qHttp      }
-        @{ id = 'kpi_blazor'; query = $qBlazor    }
-        @{ id = 'circuitos';  query = $qCircuitos }
-        @{ id = 'paginas';    query = $qPaginas   }
-        @{ id = 'deps';       query = $qDeps      }
-        @{ id = 'ruido';      query = $qRuido     }
-        @{ id = 'roles';      query = $qRoles     }
+        @{ id = 'fallas';      query = $qFallas     }
+        @{ id = 'serie';       query = $qSerie      }
+        @{ id = 'kpi_http';    query = $qHttp       }
+        @{ id = 'kpi_blazor';  query = $qBlazor     }
+        @{ id = 'circuitos';   query = $qCircuitos  }
+        @{ id = 'paginas';     query = $qPaginas    }
+        @{ id = 'deps';        query = $qDeps       }
+        @{ id = 'ruido';       query = $qRuido      }
+        @{ id = 'roles';       query = $qRoles      }
+        @{ id = 'mongo';       query = $qMongo      }
+        @{ id = 'mongo_total'; query = $qMongoTotal }
     )
 }
 
