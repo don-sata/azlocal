@@ -182,6 +182,31 @@ function New-ArmMetricsUrl {
             '&interval=' + $Interval + '&timespan=' + $span)
 }
 
+# Rango de la UI -> intervalo de la API de metricas y ventana absoluta en
+# UTC. Lo comparten los paneles de plataforma (ASP, Mongo, Service Bus).
+function Get-RangoArm {
+    param([string]$Rango)
+    if ((-not $Rango) -or (-not $rangos.ContainsKey($Rango))) { $Rango = '24h' }
+    $duracion = [Xml.XmlConvert]::ToTimeSpan($rangos[$Rango].timespan)
+    $hasta    = [datetime]::UtcNow
+    return @{
+        rango     = $Rango
+        intervalo = $rangos[$Rango].intervalo
+        segundos  = [int]$duracion.TotalSeconds
+        desde     = $hasta - $duracion
+        hasta     = $hasta
+    }
+}
+
+# Responde el sobre 'Meta' con el JSON crudo de Azure pegado como 'batch'.
+# Deliberadamente no se reserializa el batch (ver Invoke-AiBatch).
+function Send-Sobre {
+    param($context, $Meta, [string]$Raw)
+    $json = $Meta | ConvertTo-Json -Depth 5 -Compress
+    $json = $json.Substring(0, $json.Length - 1) + ',"batch":' + $Raw + '}'
+    Send-RawJson $context $json
+}
+
 # -------------------------------------------------------------------------
 # Consultas del panel "Salud y fallas".
 #
@@ -485,7 +510,7 @@ function Handle-AiOverview {
         $raw     = Invoke-AiBatch -AppId $appId -Queries $queries -Timespan $rangos[$rango].timespan
         $sw.Stop()
 
-        $meta = @{
+        Send-Sobre $context @{
             ok          = $true
             app         = $appId
             rango       = $rango
@@ -494,11 +519,7 @@ function Handle-AiOverview {
             bin         = $rangos[$rango].bin
             ruidoReglas = @($noise).Count
             ms          = [int]$sw.ElapsedMilliseconds
-        } | ConvertTo-Json -Depth 5 -Compress
-
-        # Se pega el batch crudo dentro del sobre en vez de reserializarlo.
-        $json = $meta.Substring(0, $meta.Length - 1) + ',"batch":' + $raw + '}'
-        Send-RawJson $context $json
+        } $raw
     } catch {
         $msg = "$_"
         if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
@@ -616,13 +637,7 @@ function Handle-AspOverview {
             throw "Parametro 'plan' ausente o invalido: se espera el id ARM del App Service Plan."
         }
         $sub = $planId.Split('/')[2]
-
-        $rango = $qs['rango']
-        if ((-not $rango) -or (-not $rangos.ContainsKey($rango))) { $rango = '24h' }
-        $intervalo = $rangos[$rango].intervalo
-        $duracion  = [Xml.XmlConvert]::ToTimeSpan($rangos[$rango].timespan)
-        $hasta     = [datetime]::UtcNow
-        $desde     = $hasta - $duracion
+        $r   = Get-RangoArm $qs['rango']
 
         $plan = Get-AspPlanes -Sub $sub -Refresh $false | Where-Object { $_.armId -eq $planId } | Select-Object -First 1
         if (-not $plan) {
@@ -635,7 +650,7 @@ function Handle-AspOverview {
         $reqs = @(
             @{ name = 'plan'; url = (New-ArmMetricsUrl -ResourceId $planId `
                  -Metrics 'CpuPercentage,MemoryPercentage,HttpQueueLength,BytesSent,BytesReceived' `
-                 -Aggregation 'Average,Maximum,Total' -Interval $intervalo -Desde $desde -Hasta $hasta) }
+                 -Aggregation 'Average,Maximum,Total' -Interval $r.intervalo -Desde $r.desde -Hasta $r.hasta) }
         )
         $sitios   = @($plan.sitios)
         $omitidos = 0
@@ -646,7 +661,7 @@ function Handle-AspOverview {
         foreach ($s in $sitios) {
             $reqs += @{ name = 'm:' + $s.nombre; url = (New-ArmMetricsUrl -ResourceId $s.armId `
                  -Metrics 'CpuTime,MemoryWorkingSet,Requests,Http2xx,Http4xx,Http5xx,Http101,HttpResponseTime' `
-                 -Aggregation 'Average,Maximum,Total' -Interval $intervalo -Desde $desde -Hasta $hasta) }
+                 -Aggregation 'Average,Maximum,Total' -Interval $r.intervalo -Desde $r.desde -Hasta $r.hasta) }
             $reqs += @{ name = 'i:' + $s.nombre; url = ($s.armId + '?api-version=' + $armApiWeb) }
         }
 
@@ -654,7 +669,7 @@ function Handle-AspOverview {
         $raw = Invoke-ArmBatch $reqs
         $sw.Stop()
 
-        $meta = @{
+        Send-Sobre $context @{
             ok             = $true
             plan           = @{
                 nombre = $plan.nombre; armId = $plan.armId; sku = $plan.sku; tier = $plan.tier
@@ -662,17 +677,13 @@ function Handle-AspOverview {
             }
             sitios         = @($sitios | ForEach-Object { $_.nombre })
             sitiosOmitidos = $omitidos
-            rango          = $rango
-            intervalo      = $intervalo
-            segundos       = [int]$duracion.TotalSeconds
-            desde          = $desde.ToString('o')
-            hasta          = $hasta.ToString('o')
+            rango          = $r.rango
+            intervalo      = $r.intervalo
+            segundos       = $r.segundos
+            desde          = $r.desde.ToString('o')
+            hasta          = $r.hasta.ToString('o')
             ms             = [int]$sw.ElapsedMilliseconds
-        } | ConvertTo-Json -Depth 5 -Compress
-
-        # Se pega el batch crudo dentro del sobre en vez de reserializarlo.
-        $json = $meta.Substring(0, $meta.Length - 1) + ',"batch":' + $raw + '}'
-        Send-RawJson $context $json
+        } $raw
     } catch {
         $msg = "$_"
         if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
@@ -772,6 +783,67 @@ function Handle-DatosRecursos {
     }
 }
 
+# -------------------------------------------------------------------------
+# Panel "Base de datos": GET del cluster de Cosmos DB for MongoDB vCore
+# (tier, GB, HA, version, estado en vivo) + sus metricas, en UN /batch.
+#
+# Nombres de las respuestas (el cliente mapea por 'name'):
+#   info -> GET del cluster
+#   met  -> metricas (Average y Maximum por bin)
+#
+# Solo se piden las metricas que se muestran (la API admite 20 nombres por
+# peticion). No se resuelve el cluster desde la cache de /api/datos/recursos:
+# 'info' trae todo en vivo. El GET incluye 'connectionString' (plantilla sin
+# credenciales) y el usuario administrador: se blanquean antes de enviar,
+# por la misma regla que los tokens.
+# -------------------------------------------------------------------------
+function Handle-MongoOverview {
+    param($context)
+    try {
+        $qs = $context.Request.QueryString
+
+        $clusterId = $qs['cluster']
+        if ((-not $clusterId) -or ($clusterId -notmatch '^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9._()-]+/providers/Microsoft\.DocumentDB/mongoClusters/[A-Za-z0-9-]+$')) {
+            throw "Parametro 'cluster' ausente o invalido: se espera el id ARM del cluster de MongoDB vCore."
+        }
+        $r = Get-RangoArm $qs['rango']
+
+        $reqs = @(
+            @{ name = 'info'; url = ($clusterId + '?api-version=' + $armApiMongo) }
+            @{ name = 'met';  url = (New-ArmMetricsUrl -ResourceId $clusterId `
+                 -Metrics 'CpuPercent,MemoryPercent,CommittedMemoryPercent,StoragePercent,StorageUsed,IOPS,MongoRequestDurationMs' `
+                 -Aggregation 'Average,Maximum' -Interval $r.intervalo -Desde $r.desde -Hasta $r.hasta) }
+        )
+
+        $sw  = [Diagnostics.Stopwatch]::StartNew()
+        $raw = Invoke-ArmBatch $reqs
+        $sw.Stop()
+
+        # Blanqueo de lo que no debe llegar al navegador, sobre el JSON crudo.
+        $raw = $raw -replace '"connectionString"\s*:\s*"[^"]*"', '"connectionString":"(omitida)"'
+        $raw = $raw -replace '"userName"\s*:\s*"[^"]*"', '"userName":"(omitido)"'
+
+        Send-Sobre $context @{
+            ok        = $true
+            cluster   = $clusterId
+            rango     = $r.rango
+            intervalo = $r.intervalo
+            segundos  = $r.segundos
+            desde     = $r.desde.ToString('o')
+            hasta     = $r.hasta.ToString('o')
+            ms        = [int]$sw.ElapsedMilliseconds
+        } $raw
+    } catch {
+        $msg = "$_"
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
+        Send-Json $context @{
+            ok    = $false
+            error = $msg
+            hint  = "Verifica que 'az login' siga activo y que tengas lectura sobre el cluster."
+        } 500
+    }
+}
+
 $routes = @{
     '/api/health'          = ${function:Handle-Health}
     '/api/token-test'      = ${function:Handle-TokenTest}
@@ -781,6 +853,7 @@ $routes = @{
     '/api/asp/planes'      = ${function:Handle-AspPlanes}
     '/api/asp/overview'    = ${function:Handle-AspOverview}
     '/api/datos/recursos'  = ${function:Handle-DatosRecursos}
+    '/api/mongo/overview'  = ${function:Handle-MongoOverview}
 }
 
 # =========================================================================
