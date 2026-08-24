@@ -703,6 +703,38 @@
       sel.value = actual;
     }
 
+    /* ---------------- render: operaciones mongo (batch de AI) ---------------- */
+    function renderMongoOps(batch) {
+      const cont = $('db-ops');
+      const meta = $('db-ops-meta');
+      const t   = tablaDe(batch, 'mongo');
+      const tot = tablaDe(batch, 'mongo_total');
+      if (t.error) { cont.innerHTML = '<div class="error">' + esc(t.error) + '</div>'; meta.textContent = ''; return; }
+
+      const r = (!tot.error && tot.filas[0]) || null;
+      meta.textContent = (r && r.llamadas)
+        ? '· ' + num(r.llamadas) + ' llamadas · ' + num(r.fallas) + ' fallas · p95 ' + dur(r.p95) +
+          ' · ' + num(r.lentas) + ' lentas (>1 s)'
+        : '';
+      if (!t.filas.length) { cont.innerHTML = '<p class="vacio">Sin operaciones Mongo en el rango.</p>'; return; }
+
+      const filas = t.filas.map((f) =>
+        '<tr><td class="mono">' + esc(f.name) + '</td>' +
+        '<td class="n">' + num(f.llamadas) + '</td>' +
+        '<td class="n ' + (f.fallas > 0 ? 'bad' : '') + '">' + num(f.fallas) + '</td>' +
+        '<td class="n">' + dur(f.p50) + '</td>' +
+        '<td class="n ' + (f.p95 > 1000 ? 'warn' : '') + '">' + dur(f.p95) + '</td>' +
+        '<td class="n">' + dur(f.maxima) + '</td>' +
+        '<td class="n" title="' + esc(hora(f.ultima)) + '">' + esc(hace(f.ultima)) + '</td></tr>').join('');
+
+      cont.innerHTML =
+        '<table><thead><tr><th>Operación</th>' +
+        '<th style="text-align:right">Llamadas</th><th style="text-align:right">Fallas</th>' +
+        '<th style="text-align:right">p50</th><th style="text-align:right">p95</th>' +
+        '<th style="text-align:right">Máx</th><th style="text-align:right">Última</th>' +
+        '</tr></thead><tbody>' + filas + '</tbody></table>';
+    }
+
     /* ---------------- infraestructura: lectura del batch de ARM ----------------
        También vuelve desordenado: se mapea por 'name', nunca por posición.
        Cada respuesta de métricas trae value[] (una entrada por métrica) con
@@ -1400,7 +1432,8 @@
         const d = await r.json();
         if (!d.ok) {
           const msg = d.error + (d.hint ? '\n\n' + d.hint : '');
-          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => pintaError($(id),msg));
+          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont', 'db-ops'].forEach((id) => pintaError($(id),msg));
+          $('db-ops-meta').textContent = '';
           $('spark-cont').innerHTML = '';
           $('meta').textContent = 'error';
           return;
@@ -1411,6 +1444,7 @@
         renderPaginas(b);
         renderDeps(b);
         renderRoles(b);
+        renderMongoOps(b);
 
         const serie = tablaDe(b, 'serie');
         $('spark-cont').innerHTML = serie.error
@@ -1423,7 +1457,8 @@
           : '· sin filtro de ruido';
         tickMeta(d.ms);
       } catch (e) {
-        ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => pintaError($(id),'Error de red: ' + e.message));
+        ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont', 'db-ops'].forEach((id) => pintaError($(id),'Error de red: ' + e.message));
+        $('db-ops-meta').textContent = '';
         $('meta').textContent = 'sin conexión con el servidor';
       } finally {
         cargando = false;
@@ -1479,7 +1514,7 @@
           sel.innerHTML = '<option>sin recursos</option>';
           estado.app = '';
           $('link-portal').hidden = true;
-          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont'].forEach((id) => {
+          ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont', 'db-ops'].forEach((id) => {
             $(id).innerHTML = '<p class="vacio">Esta suscripción no tiene recursos de Application Insights.</p>';
           });
           $('spark-cont').innerHTML = '';
