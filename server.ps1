@@ -21,6 +21,11 @@ $armBatchUrl   = 'https://management.azure.com/batch?api-version=2020-06-01'
 $armApiWeb     = '2023-12-01'
 $armApiMetrics = '2024-02-01'
 
+# Cosmos DB for MongoDB vCore (mongoClusters) y Service Bus: listado de
+# recursos por suscripcion, GET del recurso y colas. Mismo token ARM.
+$armApiMongo = '2024-07-01'
+$armApiSb    = '2021-11-01'
+
 # Rango visible en la UI -> timespan ISO 8601 para la API de Application
 # Insights + tamano del bin KQL + 'interval' para la API de metricas de ARM
 # (que solo acepta PT1M, PT5M, PT15M, PT30M, PT1H, PT6H, PT12H, P1D).
@@ -671,6 +676,100 @@ function Handle-AspOverview {
     }
 }
 
+# -------------------------------------------------------------------------
+# Clusteres de Cosmos DB for MongoDB vCore y namespaces de Service Bus de
+# una suscripcion, via ARM (dos GET en un /batch, menos de un segundo).
+# Se cachea por suscripcion; ?refresh=1 vuelve a pedirlo. Una suscripcion
+# sin recursos devuelve listas vacias con ok = true.
+# -------------------------------------------------------------------------
+$script:datosRecursos = @{}
+
+function Get-DatosRecursos {
+    param([string]$Sub, [bool]$Refresh)
+
+    if ($script:datosRecursos.ContainsKey($Sub) -and -not $Refresh) {
+        return $script:datosRecursos[$Sub]
+    }
+
+    $raw = Invoke-ArmBatch @(
+        @{ name = 'clusters';   url = "/subscriptions/$Sub/providers/Microsoft.DocumentDB/mongoClusters?api-version=$armApiMongo" }
+        @{ name = 'namespaces'; url = "/subscriptions/$Sub/providers/Microsoft.ServiceBus/namespaces?api-version=$armApiSb" }
+    )
+    $resp = ($raw | ConvertFrom-Json).responses
+    foreach ($r in $resp) {
+        if ($r.httpStatusCode -ne 200) {
+            $msg = "ARM respondio $($r.httpStatusCode) listando $($r.name)"
+            if ($r.content.error.message) { $msg += ': ' + $r.content.error.message }
+            throw $msg
+        }
+    }
+
+    $clusters = @()
+    foreach ($c in @(($resp | Where-Object { $_.name -eq 'clusters' }).content.value)) {
+        if (-not $c) { continue }
+        $p = $c.properties
+        $clusters += @{
+            nombre           = $c.name
+            armId            = $c.id
+            grupo            = $c.id.Split('/')[4]
+            region           = $c.location
+            tier             = $p.compute.tier
+            almacenamientoGb = $p.storage.sizeGb
+            ha               = $p.highAvailability.targetMode
+            version          = $p.serverVersion
+            shards           = $p.sharding.shardCount
+            estado           = $p.clusterStatus
+        }
+    }
+
+    $namespaces = @()
+    foreach ($n in @(($resp | Where-Object { $_.name -eq 'namespaces' }).content.value)) {
+        if (-not $n) { continue }
+        $namespaces += @{
+            nombre = $n.name
+            armId  = $n.id
+            grupo  = $n.id.Split('/')[4]
+            region = $n.location
+            sku    = $n.sku.name
+            estado = $n.properties.status
+        }
+    }
+
+    $script:datosRecursos[$Sub] = @{
+        clusters   = @($clusters   | Sort-Object -Property @{ Expression = { $_['nombre'] } })
+        namespaces = @($namespaces | Sort-Object -Property @{ Expression = { $_['nombre'] } })
+    }
+    return $script:datosRecursos[$Sub]
+}
+
+function Handle-DatosRecursos {
+    param($context)
+    try {
+        $sub = $context.Request.QueryString['sub']
+        if (-not $sub) {
+            $sub = (Invoke-Az @('account','show','--output','json') | ConvertFrom-Json).id
+        }
+        if ($sub -notmatch '^[0-9a-fA-F-]{36}$') {
+            throw "Parametro 'sub' invalido: se espera el id (GUID) de la suscripcion."
+        }
+        $rec = Get-DatosRecursos -Sub $sub -Refresh ($context.Request.QueryString['refresh'] -eq '1')
+        Send-Json $context @{
+            ok         = $true
+            sub        = $sub
+            clusters   = @($rec.clusters)
+            namespaces = @($rec.namespaces)
+        }
+    } catch {
+        $msg = "$_"
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $_.ErrorDetails.Message }
+        Send-Json $context @{
+            ok    = $false
+            error = $msg
+            hint  = "Requiere 'az login' activo y lectura (Reader) sobre la suscripcion."
+        } 500
+    }
+}
+
 $routes = @{
     '/api/health'       = ${function:Handle-Health}
     '/api/token-test'   = ${function:Handle-TokenTest}
@@ -679,6 +778,7 @@ $routes = @{
     '/api/ai/overview'  = ${function:Handle-AiOverview}
     '/api/asp/planes'   = ${function:Handle-AspPlanes}
     '/api/asp/overview' = ${function:Handle-AspOverview}
+    '/api/datos/recursos' = ${function:Handle-DatosRecursos}
 }
 
 # =========================================================================
