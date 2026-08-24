@@ -1,6 +1,6 @@
 # Monitor
 
-Dashboard local en PowerShell para consultar Azure (Application Insights y, más adelante, App Service / App Service Plan) sin abrir el portal.
+Dashboard local en PowerShell para consultar Azure (Application Insights, App Service / App Service Plan, Cosmos DB for MongoDB vCore y Service Bus) sin abrir el portal.
 
 ## Requisitos
 
@@ -52,6 +52,7 @@ monitor/
 │   └── index.html      # Dashboard (sin frameworks)
 ├── .vscode/
 │   └── launch.json     # F5 en VS Code
+├── docs/superpowers/   # Specs y planes de diseño
 ├── README.md
 └── CLAUDE.md           # Contexto de arquitectura para Claude Code
 ```
@@ -64,9 +65,12 @@ monitor/
 | `GET /api/token-test` | Solicita un token para `api.applicationinsights.io` (sin exponerlo). `?res=arm` prueba el de `management.azure.com`. |
 | `GET /api/ai/subs`    | Suscripciones del tenant activo. Cacheado; `?refresh=1` lo vuelve a pedir. |
 | `GET /api/ai/apps`    | Recursos de Application Insights de una suscripción (`?sub=<guid>`; la activa si se omite). Cacheado por suscripción. |
-| `GET /api/ai/overview`| Panel de salud y fallas: 9 consultas KQL en una sola llamada al endpoint `$batch`. |
+| `GET /api/ai/overview`| Panel de salud y fallas: 11 consultas KQL en una sola llamada al endpoint `$batch`. |
 | `GET /api/asp/planes` | App Service Plans de una suscripción con sus sitios (`?sub=<guid>`). Dos GET de ARM en un `/batch`; cacheado, `?refresh=1` lo renueva. |
 | `GET /api/asp/overview` | Panel de infraestructura: métricas del plan y de cada sitio en un solo `/batch` de ARM. |
+| `GET /api/datos/recursos` | Clústeres de Cosmos DB for MongoDB vCore y namespaces de Service Bus de una suscripción (`?sub=<guid>`). Dos GET de ARM en un `/batch`; cacheado, `?refresh=1` lo renueva. |
+| `GET /api/mongo/overview` | Panel de base de datos: GET del clúster y sus métricas en un solo `/batch` de ARM. |
+| `GET /api/sb/overview` | Panel de Service Bus: GET del namespace, colas en vivo y métricas por cola en un solo `/batch` de ARM. |
 
 ### `GET /api/ai/overview`
 
@@ -107,6 +111,33 @@ quedaron fuera): el `/batch` de ARM admite 20 sub-peticiones.
 
 Con Reader sobre la suscripción alcanza. Funciona para DEV/QA y producción con el mismo
 token mientras ambas suscripciones estén en el tenant de la sesión.
+
+### `GET /api/mongo/overview`
+
+| Parámetro | Obligatorio | Valores                          | Descripción                                    |
+|-----------|-------------|----------------------------------|------------------------------------------------|
+| `cluster` | sí          | id ARM                           | `/subscriptions/…/providers/Microsoft.DocumentDB/mongoClusters/<nombre>` (lo devuelve `/api/datos/recursos`). |
+| `rango`   | no          | `1h`, `6h`, `24h` (def.), `7d`   | Mismo `interval` que `/api/asp/overview`.      |
+
+El sobre trae `rango`, `intervalo`, `segundos` y `batch` con el JSON crudo. Se mapea por `name`:
+
+| `name` | Contenido |
+|--------|-----------|
+| `info` | `GET` del clúster: `compute.tier`, `storage.sizeGb`, `highAvailability.targetMode`, `serverVersion`, `clusterStatus`. `connectionString` y `administrator.userName` van blanqueados. |
+| `met`  | `CpuPercent`, `MemoryPercent`, `CommittedMemoryPercent`, `StoragePercent`, `StorageUsed`, `IOPS`, `MongoRequestDurationMs` (`average` y `maximum` por bin). |
+
+### `GET /api/sb/overview`
+
+| Parámetro | Obligatorio | Valores                          | Descripción                                    |
+|-----------|-------------|----------------------------------|------------------------------------------------|
+| `ns`      | sí          | id ARM                           | `/subscriptions/…/providers/Microsoft.ServiceBus/namespaces/<nombre>` (lo devuelve `/api/datos/recursos`). |
+| `rango`   | no          | `1h`, `6h`, `24h` (def.), `7d`   | Mismo `interval` que `/api/asp/overview`.      |
+
+| `name`  | Contenido |
+|---------|-----------|
+| `info`  | `GET` del namespace: `sku.name`, `properties.status`. |
+| `colas` | `GET …/queues`: por cola, `countDetails` (activos, dead-letter, programados) **en vivo**, `sizeInBytes`, `maxSizeInMegabytes`, `accessedAt`, TTL, `lockDuration`, `maxDeliveryCount`. |
+| `met`   | Métricas del namespace partidas por cola (`$filter=EntityName eq '*'`): `DeadletteredMessages`, `IncomingMessages`, `OutgoingMessages`, `ServerErrors`, `UserErrors`, `ThrottledRequests`. Cada `timeseries[]` lleva la cola en `metadatavalues`; solo aparecen las colas con datos en el rango. Los contadores en vivo (activos, programados, tamaño) salen de `colas`, no de aquí. |
 
 ## Ambientes
 
@@ -179,6 +210,29 @@ corresponden uno a uno (varios sitios pueden compartir plan). Lo que muestra y p
 - Se refresca como máximo **cada 60 s** aunque el auto esté más rápido: la plataforma
   publica estos valores con 1–3 minutos de retraso.
 
+## Base de datos
+
+Cosmos DB for MongoDB vCore. Dos fuentes en la misma sección:
+
+- **Tarjetas** (Azure Monitor): CPU, memoria (con la comprometida, que puede superar 100 %),
+  almacenamiento usado sobre el disco del clúster y latencia media del servidor con IOPS. Si varios
+  ambientes comparten un clúster sin alta disponibilidad, un reinicio por memoria los corta a todos.
+- **Operaciones por colección** (Application Insights): cada comando llega como dependencia
+  `mongodb` con nombre `<operación> <colección>`. La tabla muestra llamadas, fallas, p50, p95 y
+  máximo por operación, y resalta las que superan 1 s. Aquí es donde aparecen las consultas
+  lentas; el promedio de plataforma lo dominan las operaciones rápidas.
+
+ARM no lista bases ni colecciones: eso exigiría un driver Mongo y credenciales.
+
+## Service Bus
+
+Un namespace Basic por ambiente, solo colas. La **tabla** sale del listado de colas de ARM y es
+**en vivo**: activos, dead-letter, programados, tamaño, entrantes y salientes del rango y último
+acceso (`nunca` si la cola no se ha usado). Las **tarjetas** (entrantes, salientes, dead-letter,
+errores) vienen de las métricas del namespace partidas por cola y llegan con el retraso habitual.
+Dead-letter distinto de cero son mensajes que la app no pudo procesar tras
+`maxDeliveryCount` intentos; no se reintentan solos.
+
 ## Roadmap
 
 - [x] Overview de Application Insights (requests, % fallas, latencia).
@@ -187,6 +241,9 @@ corresponden uno a uno (varios sitios pueden compartir plan). Lo que muestra y p
 - [x] Selector de suscripción.
 - [x] Métricas de App Service Plan (CPU, memoria, cola HTTP, red).
 - [x] Métricas de App Service (memoria, CPU, peticiones, errores, respuesta).
+- [x] Métricas de Cosmos DB for MongoDB vCore y operaciones por colección.
+- [x] Colas de Service Bus en vivo y tráfico del namespace.
 - [ ] Tail de `traces` en vivo con filtro por texto y severidad.
 - [ ] Debug de una transacción end-to-end por `operation_Id`.
 - [ ] Consola KQL libre con historial y exportación a CSV.
+- [ ] Peek de mensajes dead-letter por cola (plano de datos de Service Bus).

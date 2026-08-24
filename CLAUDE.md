@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Qué es
 
-Dashboard local para consultar Azure (Application Insights y, más adelante, App Service / App Service Plan) sin abrir el portal. Todo corre en la máquina del usuario: un servidor HTTP escrito en PowerShell puro sirve una SPA de un solo archivo y expone endpoints `/api/*` que envuelven llamadas a la CLI de Azure.
+Dashboard local para consultar Azure (Application Insights, App Service / App Service Plan, Cosmos DB for MongoDB vCore y Service Bus) sin abrir el portal. Todo corre en la máquina del usuario: un servidor HTTP escrito en PowerShell puro sirve una SPA de un solo archivo y expone endpoints `/api/*` que envuelven llamadas a la CLI de Azure.
 
 **Sin dependencias, sin build, sin gestor de paquetes, sin suite de tests.** No hay `npm install`, ni compilación, ni linter configurado. El único requisito externo es la CLI `az` con sesión activa.
 
@@ -64,7 +64,7 @@ Tres reglas que no son negociables si tocas `/api/ai/*`:
 
 **El token se cachea, no se pide por consulta.** `Get-AiToken` lo guarda en `$script:aiToken` hasta cinco minutos antes de que expire. Cada invocación de `az` cuesta 1–3 segundos de arranque de Python y el loop es de un solo hilo: pedirlo en cada panel congelaría el dashboard.
 
-**Todas las consultas de una vista van en un solo `$batch`.** `Invoke-AiBatch` manda N consultas KQL en una única llamada HTTP a `api.applicationinsights.io/v1/$batch`. Un panel con nueve consultas cuesta una ida y vuelta, no nueve. Los errores llegan por consulta (`status` por ítem), así que una tarjeta rota no tumba el resto. **Las respuestas vuelven desordenadas**: el cliente mapea por el campo `id`, nunca por posición.
+**Todas las consultas de una vista van en un solo `$batch`.** `Invoke-AiBatch` manda N consultas KQL en una única llamada HTTP a `api.applicationinsights.io/v1/$batch`. Un panel con once consultas cuesta una ida y vuelta, no once. Los errores llegan por consulta (`status` por ítem), así que una tarjeta rota no tumba el resto. **Las respuestas vuelven desordenadas**: el cliente mapea por el campo `id`, nunca por posición.
 
 **La suscripción solo importa para descubrir recursos, no para consultarlos.** La API de consulta resuelve por `appId`, así que `/api/ai/overview` sirve DEV, QA y producción con el mismo token. `/api/ai/subs` solo lista suscripciones del **tenant de la sesión**: la API valida el token por tenant y mostrar las de otro solo produciría 403.
 
@@ -85,6 +85,16 @@ Tres reglas que no son negociables si tocas `/api/ai/*`:
 **Cadencia propia.** La plataforma publica con 1–3 minutos de retraso; el auto-refresco de esta sección es `max(auto, 60 s)` (`INFRA_MIN_SEG`), no el del panel de AI.
 
 El caso típico es un plan pequeño (por ejemplo **B1 Linux, una instancia, sin autoscale**) compartido por varios sitios. Eso es lo que hace relevante la memoria del plan por encima de cualquier otra métrica.
+
+### Base de datos (Cosmos DB for MongoDB vCore) y Service Bus
+
+`/api/mongo/overview` y `/api/sb/overview` siguen las mismas reglas que `/api/asp/*` (REST con el token ARM, **una vista = un `/batch`**, JSON crudo, el cliente mapea por `name`). `/api/datos/recursos` lista clústeres y namespaces de la suscripción en un `/batch` de dos GET, cacheado en `$script:datosRecursos`. `Resolve-Sub`, `Get-RangoArm` y `Send-Sobre` son los helpers compartidos: resolver la suscripción, traducir el rango a intervalo/ventana y pegar el batch crudo al sobre; úsalos en cualquier endpoint nuevo en vez de copiar el bloque. Lo que no se ve en el código:
+
+- **MongoDB es `Microsoft.DocumentDB/mongoClusters` (vCore).** Expone diez métricas sin dimensiones (`CpuPercent`, `MemoryPercent`, `CommittedMemoryPercent`, `IOPS`, `StoragePercent`, `StorageUsed`, `NetworkBytesIngress/Egress`, `MongoRequestDurationMs`, `AutoscaleUtilizationPercent`); pedir cualquier otra da 400. **ARM no lista bases ni colecciones.** `CommittedMemoryPercent` supera 100 % con normalidad. `MongoRequestDurationMs` es el promedio del servidor y lo dominan las operaciones rápidas: las lentas están en `dependencies` con `type == "mongodb"` y `name = "<operación> <colección>"`, que es lo que alimenta la tabla de operaciones (consultas `mongo` y `mongo_total` del `$batch` de AI, sin filtro de ruido a propósito).
+- **El GET del clúster trae `connectionString` (plantilla) y el usuario administrador.** `Handle-MongoOverview` los blanquea con `-replace` sobre el JSON crudo antes de responder. Mantén eso si agregas campos.
+- **Service Bus tiene dos fuentes con semántica distinta.** `GET …/queues` devuelve contadores **en vivo** (`countDetails`, `sizeInBytes`, `accessedAt`); las métricas del namespace llegan con 1–3 min de retraso y se piden con `$filter=EntityName eq '*'` para partirlas por cola (en PowerShell el `$filter` va en comillas simples o escapado). Solo hay series de las colas con datos en el rango: ausencia es cero tráfico, no error. `accessedAt = 0001-01-01T00:00:00Z` es "nunca".
+- **Los namespaces son Basic:** sin topics, `maxSizeInMegabytes` fijo en 1 024. Las dependencias `HTTP GET /<cola>` hacia `servicebus.windows.net` en AI son el poller de propiedades de la app, no tráfico; el envío/recepción AMQP no está instrumentado, así que el tráfico de colas sale solo de plataforma.
+- **Cadencia:** las tres secciones de plataforma (infraestructura, base de datos, Service Bus) comparten el timer `max(auto, INFRA_MIN_SEG)`; la tabla de operaciones Mongo se refresca con el `$batch` de AI.
 
 ### La app monitoreada es Blazor Server con OpenTelemetry
 
@@ -112,4 +122,4 @@ Vanilla puro: sin frameworks, sin bundler, sin archivos externos. CSS y JS viven
 
 ## Roadmap declarado en el README
 
-Pendiente: tail de `traces` en vivo, debug de una transacción por `operation_Id` y consola KQL libre. Ya cubierto: overview de Application Insights, refresco automático, selectores de suscripción/recurso/rol y panel de infraestructura (App Service Plan y App Service).
+Pendiente: tail de `traces` en vivo, debug de una transacción por `operation_Id` y consola KQL libre. Ya cubierto: overview de Application Insights, refresco automático, selectores de suscripción/recurso/rol, panel de infraestructura (App Service Plan y App Service), base de datos (Mongo vCore) y Service Bus.
