@@ -843,6 +843,9 @@ function Handle-MongoOverview {
         $sw.Stop()
 
         # Blanqueo de lo que no debe llegar al navegador, sobre el JSON crudo.
+        # Se blanquean campos concretos por nombre (connectionString, userName),
+        # no una categoria: si una api-version futura los renombra, hay que
+        # actualizar estas dos expresiones.
         $raw = $raw -replace '"connectionString"\s*:\s*"[^"]*"', '"connectionString":"(omitida)"'
         $raw = $raw -replace '"userName"\s*:\s*"[^"]*"', '"userName":"(omitido)"'
 

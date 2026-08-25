@@ -442,7 +442,7 @@
     function hace(iso) {
       const t = new Date(iso).getTime();
       if (isNaN(t)) return '';
-      const s = (Date.now() - t) / 1000;
+      const s = Math.max(0, (Date.now() - t) / 1000);
       if (s < 60)    return 'hace ' + Math.round(s) + ' s';
       if (s < 3600)  return 'hace ' + Math.round(s / 60) + ' min';
       if (s < 86400) return 'hace ' + Math.round(s / 3600) + ' h';
@@ -967,7 +967,6 @@
       const cont = $('db-kpis');
       const info = respuestaArm(d.batch, 'info');
       const met  = respuestaArm(d.batch, 'met');
-      if (met.error) { pintaError(cont, met.error); return; }
 
       // Meta del encabezado con el estado en vivo del clúster.
       const props = (info.content && info.content.properties) || {};
@@ -978,6 +977,8 @@
           ' GB · v' + (props.serverVersion || '?') + ' · ' + (!ha || ha === 'Disabled' ? 'sin HA' : 'HA ' + ha) +
           ' · ' + (props.clusterStatus || '?');
       }
+
+      if (met.error) { pintaError(cont, met.error); return; }
 
       const cpu  = serieDe(met, 'CpuPercent');
       const mem  = serieDe(met, 'MemoryPercent');
@@ -1040,7 +1041,10 @@
 
     /* Suma todas las series de un mapa por índice de bin (comparten
        timestamps). Devuelve una serie con la forma de las de ARM para poder
-       pintarla con sparkLinea. Bins sin dato en ninguna serie quedan en null. */
+       pintarla con sparkLinea. Bins sin dato en ninguna serie quedan en null.
+       Alinea por índice, no por timeStamp: ARM devuelve todos los bins del
+       rango en cada serie (los vacíos traen solo timeStamp), así que las
+       series de una misma respuesta comparten posiciones. */
     function sumaPorBin(mapa, campo) {
       const series = Object.values(mapa).filter((s) => s && s.length);
       if (!series.length) return [];
@@ -1054,7 +1058,7 @@
 
     /* 'P14D' → '14 d', 'PT1M' → '1 min', 'PT5H30M' → '5 h 30 min'. */
     function durIso(v) {
-      const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(v || '');
+      const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.\d+)?S)?)?$/.exec(v || '');
       if (!m) return v || '?';
       const partes = [];
       if (m[1]) partes.push(m[1] + ' d');
@@ -1116,10 +1120,13 @@
            colas.error ? 'Sin listado de colas: ' + esc(colas.error)
                        : 'Contador en vivo del listado de colas; la línea es la métrica, con retraso.');
 
-        const nSrv = suma(sumaPorBin(eSrv, 'total'), 'total');
-        const nUsr = suma(sumaPorBin(eUsr, 'total'), 'total');
-        const nThr = suma(sumaPorBin(eThr, 'total'), 'total');
-        const sErr = sumaPorBin({ s: sumaPorBin(eSrv, 'total'), u: sumaPorBin(eUsr, 'total'), t: sumaPorBin(eThr, 'total') }, 'total');
+        const sSrv = sumaPorBin(eSrv, 'total');
+        const sUsr = sumaPorBin(eUsr, 'total');
+        const sThr = sumaPorBin(eThr, 'total');
+        const nSrv = suma(sSrv, 'total');
+        const nUsr = suma(sUsr, 'total');
+        const nThr = suma(sThr, 'total');
+        const sErr = sumaPorBin({ s: sSrv, u: sUsr, t: sThr }, 'total');
         html += tarjetaInfra('Errores', (nSrv + nThr) > 0 ? 'alerta' : (nUsr > 0 ? 'aviso' : ''),
           num(nSrv + nUsr + nThr), 'en el rango', [
           ['servidor', num(nSrv), nSrv > 0 ? 'bad' : ''],
@@ -1341,7 +1348,6 @@
           const msg = d.error + (d.hint ? '\n\n' + d.hint : '');
           pintaError($('db-kpis'), msg);
           pintaError($('sb-kpis'), msg);
-          $('db-ops').innerHTML = '';
           $('sb-colas').innerHTML = '';
           return { mongo: false, sb: false };
         }
@@ -1383,6 +1389,8 @@
       } catch {
         selC.innerHTML = '<option>sin servidor</option>';
         selN.innerHTML = '<option>sin servidor</option>';
+        pintaError($('db-kpis'), 'Sin conexión con el servidor.');
+        pintaError($('sb-kpis'), 'Sin conexión con el servidor.');
         return { mongo: false, sb: false };
       }
     }
@@ -1517,6 +1525,7 @@
           ['fallas-cont', 'kpis', 'paginas-cont', 'deps-cont', 'db-ops'].forEach((id) => {
             $(id).innerHTML = '<p class="vacio">Esta suscripción no tiene recursos de Application Insights.</p>';
           });
+          $('db-ops-meta').textContent = '';
           $('spark-cont').innerHTML = '';
           return false;
         }
