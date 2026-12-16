@@ -5,8 +5,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Windows PowerShell 5.1 puede negociar TLS 1.0 por defecto y la API de
-# Application Insights lo rechaza. Forzamos TLS 1.2.
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# Application Insights lo rechaza. Forzamos TLS 1.2 solo ahi: en PowerShell 7
+# (Windows, Linux y macOS) .NET ya negocia TLS 1.2/1.3 y forzarlo le quitaria
+# TLS 1.3.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
 
 $root      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $publicDir = Join-Path $root 'public'
@@ -1008,8 +1012,16 @@ try {
     Write-Host "No se pudo iniciar el listener en $prefix" -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     Write-Host ""
-    Write-Host "Si es problema de permisos, ejecuta PowerShell como administrador o corre una vez:" -ForegroundColor Yellow
-    Write-Host "  netsh http add urlacl url=$prefix user=$env:USERNAME" -ForegroundColor Yellow
+    # $IsWindows no existe en 5.1 (vale $null), pero 5.1 solo corre en Windows.
+    if (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows) {
+        Write-Host "Si es problema de permisos, ejecuta PowerShell como administrador o corre una vez:" -ForegroundColor Yellow
+        Write-Host "  netsh http add urlacl url=$prefix user=$env:USERNAME" -ForegroundColor Yellow
+    } else {
+        # Linux y macOS no exigen permisos para localhost en puertos > 1024:
+        # casi siempre es el puerto ocupado.
+        Write-Host "Revisa que el puerto $Port no este en uso (Linux: ss -ltnp | grep :$Port, macOS: lsof -i :$Port)" -ForegroundColor Yellow
+        Write-Host "o prueba otro con -Port. Los puertos menores a 1024 exigen privilegios." -ForegroundColor Yellow
+    }
     exit 1
 }
 

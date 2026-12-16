@@ -15,12 +15,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 .\server.ps1 -Port 9000   # puerto alternativo
 .\start-azlocal.bat       # doble clic: levanta y abre el navegador
 .\start-azlocal.bat 9000  # con puerto
+./start-azlocal.sh        # Linux / macOS: lo mismo (requiere pwsh)
+pwsh ./server.ps1         # Linux / macOS sin lanzador
 az login                  # requisito previo: sin esto todos los endpoints devuelven ok:false
 ```
 
 En VS Code, F5 usa `.vscode/launch.json` (extensión de PowerShell).
 
-Si el listener falla por permisos, una sola vez como administrador:
+En Windows, si el listener falla por permisos, una sola vez como administrador (en Linux y macOS no hace falta: si falla, es el puerto ocupado):
 
 ```powershell
 netsh http add urlacl url=http://localhost:8080/ user=$env:USERNAME
@@ -118,7 +120,7 @@ Vanilla puro: sin frameworks, sin bundler, sin archivos externos. CSS y JS viven
 
 - **`server.ps1` va en ASCII puro**: los comentarios y las cadenas evitan acentos y eñes a propósito ("Registrala", "mas abajo", "ESTATICOS") para no depender del codepage al ejecutarse en Windows PowerShell 5.1. Respétalo. `index.html` sí es UTF-8 con acentos normales.
 - Texto visible al usuario y comentarios: **español latino neutral con tuteo** (`prueba`, `revisa`, `abre`), nunca voseo.
-- Debe funcionar tanto en PowerShell 5.1 como en 7+.
+- Debe funcionar en **Windows PowerShell 5.1 y en PowerShell 7+ sobre Windows, Linux y macOS**. En `server.ps1`: rutas solo con `Join-Path`/`[IO.Path]` (nunca `\` a mano), nada de comandos exclusivos de un sistema, y lo que dependa del sistema se decide con `$PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows` (en 5.1 `$IsWindows` no existe). Lo propio de cada sistema va en los lanzadores (`start-azlocal.bat` / `start-azlocal.sh`). El `.sh` se guarda con LF (lo fija `.gitattributes`).
 
 ## Roadmap declarado en el README
 

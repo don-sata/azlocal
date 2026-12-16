@@ -4,20 +4,24 @@ Dashboard local en PowerShell para consultar Azure (Application Insights, App Se
 
 Todo corre en tu máquina: un servidor HTTP en PowerShell puro sirve una página de un solo archivo y consulta Azure con la sesión de la CLI `az`. Sin dependencias, sin build, sin credenciales en el código: los tokens se quedan en el servidor y nunca llegan al navegador.
 
-```powershell
+Funciona en **Windows, Linux y macOS** con el mismo código.
+
+```bash
 git clone https://github.com/don-sata/azlocal.git
 cd azlocal
 az login
-.\server.ps1        # http://localhost:8080/
+pwsh ./server.ps1     # http://localhost:8080/  (en Windows también vale .\server.ps1)
 ```
 
 ## Requisitos
 
-- **PowerShell** 5.1 o 7+.
-- **Azure CLI** (`az`) instalada y con sesión activa:
-  ```powershell
-  az login
-  ```
+| Sistema | PowerShell | Azure CLI |
+|---------|------------|-----------|
+| Windows | 5.1 (incluido) o 7+ | `winget install Microsoft.AzureCLI` |
+| Linux   | 7+ (`pwsh`): <https://aka.ms/powershell-linux> | <https://aka.ms/InstallAzureCLILinux> |
+| macOS   | 7+ (`pwsh`): `brew install powershell/tap/powershell` | `brew install azure-cli` |
+
+- La CLI `az` debe tener sesión activa: `az login`.
 - Ninguna dependencia adicional. El servidor usa `System.Net.HttpListener` (integrado en .NET).
 
 ## Ejecutar
@@ -25,7 +29,8 @@ az login
 Desde la raíz del proyecto:
 
 ```powershell
-.\server.ps1
+.\server.ps1              # Windows
+pwsh ./server.ps1         # Linux / macOS
 ```
 
 Puerto personalizado:
@@ -34,29 +39,33 @@ Puerto personalizado:
 .\server.ps1 -Port 9000
 ```
 
-O con doble clic, sin abrir una consola a mano:
+Con lanzador, que además abre el navegador:
 
 ```
-start-azlocal.bat                  puerto 8080 + abre el navegador
-start-azlocal.bat 9000             puerto alternativo
-start-azlocal.bat 9000 nobrowser   sin abrir el navegador
+start-azlocal.bat                    Windows (doble clic): puerto 8080
+start-azlocal.bat 9000 nobrowser     puerto alternativo, sin abrir el navegador
+
+./start-azlocal.sh                   Linux / macOS: puerto 8080
+./start-azlocal.sh 9000 nobrowser    puerto alternativo, sin abrir el navegador
 ```
 
 Luego abre en el navegador: <http://localhost:8080/>
 
 Detén con `Ctrl+C`.
 
-> Si el listener falla por permisos, ejecuta una vez como administrador:
+> **Windows:** si el listener falla por permisos, ejecuta una vez como administrador:
 > ```powershell
 > netsh http add urlacl url=http://localhost:8080/ user=$env:USERNAME
 > ```
+> **Linux / macOS:** no hace falta ningún permiso para `localhost` en puertos mayores a 1024; si falla, casi siempre es que el puerto está ocupado.
 
 ## Estructura
 
 ```
 azlocal/
 ├── server.ps1          # Servidor HTTP + rutas /api/*
-├── start-azlocal.bat   # Doble clic: levanta el server + abre el navegador
+├── start-azlocal.bat   # Windows: levanta el server + abre el navegador
+├── start-azlocal.sh    # Linux / macOS: lo mismo
 ├── public/
 │   └── index.html      # Dashboard (sin frameworks)
 ├── .vscode/

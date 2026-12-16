@@ -1,0 +1,4 @@
+# El lanzador de Linux/macOS debe llegar con LF aunque se clone en Windows
+# con core.autocrlf=true: con CRLF bash no lo puede ejecutar.
+*.sh   text eol=lf
+*.bat  text eol=crlf
