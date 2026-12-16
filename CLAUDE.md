@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Qué es
 
-Dashboard local para consultar Azure (Application Insights, App Service / App Service Plan, Cosmos DB for MongoDB vCore y Service Bus) sin abrir el portal. Todo corre en la máquina del usuario: un servidor HTTP escrito en PowerShell puro sirve una SPA de un solo archivo y expone endpoints `/api/*` que envuelven llamadas a la CLI de Azure.
+**azlocal** es un dashboard local para consultar Azure (Application Insights, App Service / App Service Plan, Cosmos DB for MongoDB vCore y Service Bus) sin abrir el portal. Todo corre en la máquina del usuario: un servidor HTTP escrito en PowerShell puro sirve una SPA de un solo archivo y expone endpoints `/api/*` que envuelven llamadas a la CLI de Azure.
 
 **Sin dependencias, sin build, sin gestor de paquetes, sin suite de tests.** No hay `npm install`, ni compilación, ni linter configurado. El único requisito externo es la CLI `az` con sesión activa.
 
@@ -13,8 +13,8 @@ Dashboard local para consultar Azure (Application Insights, App Service / App Se
 ```powershell
 .\server.ps1              # levantar en http://localhost:8080/
 .\server.ps1 -Port 9000   # puerto alternativo
-.\start-monitor.bat       # doble clic: levanta y abre el navegador
-.\start-monitor.bat 9000  # con puerto
+.\start-azlocal.bat       # doble clic: levanta y abre el navegador
+.\start-azlocal.bat 9000  # con puerto
 az login                  # requisito previo: sin esto todos los endpoints devuelven ok:false
 ```
 

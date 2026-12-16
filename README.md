@@ -1,6 +1,15 @@
-# Monitor
+# azlocal
 
 Dashboard local en PowerShell para consultar Azure (Application Insights, App Service / App Service Plan, Cosmos DB for MongoDB vCore y Service Bus) sin abrir el portal.
+
+Todo corre en tu máquina: un servidor HTTP en PowerShell puro sirve una página de un solo archivo y consulta Azure con la sesión de la CLI `az`. Sin dependencias, sin build, sin credenciales en el código: los tokens se quedan en el servidor y nunca llegan al navegador.
+
+```powershell
+git clone https://github.com/don-sata/azlocal.git
+cd azlocal
+az login
+.\server.ps1        # http://localhost:8080/
+```
 
 ## Requisitos
 
@@ -28,9 +37,9 @@ Puerto personalizado:
 O con doble clic, sin abrir una consola a mano:
 
 ```
-start-monitor.bat                  puerto 8080 + abre el navegador
-start-monitor.bat 9000             puerto alternativo
-start-monitor.bat 9000 nobrowser   sin abrir el navegador
+start-azlocal.bat                  puerto 8080 + abre el navegador
+start-azlocal.bat 9000             puerto alternativo
+start-azlocal.bat 9000 nobrowser   sin abrir el navegador
 ```
 
 Luego abre en el navegador: <http://localhost:8080/>
@@ -45,14 +54,13 @@ Detén con `Ctrl+C`.
 ## Estructura
 
 ```
-monitor/
+azlocal/
 ├── server.ps1          # Servidor HTTP + rutas /api/*
-├── start-monitor.bat   # Doble clic: levanta el server + abre el navegador
+├── start-azlocal.bat   # Doble clic: levanta el server + abre el navegador
 ├── public/
 │   └── index.html      # Dashboard (sin frameworks)
 ├── .vscode/
 │   └── launch.json     # F5 en VS Code
-├── docs/superpowers/   # Specs y planes de diseño
 ├── README.md
 └── CLAUDE.md           # Contexto de arquitectura para Claude Code
 ```

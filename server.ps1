@@ -1014,7 +1014,7 @@ try {
 }
 
 Write-Host ""
-Write-Host "  Monitor activo en $prefix" -ForegroundColor Green
+Write-Host "  azlocal activo en $prefix" -ForegroundColor Green
 Write-Host "  Abre en el navegador: $prefix"
 Write-Host "  Ctrl+C para detener."
 Write-Host ""

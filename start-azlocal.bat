@@ -2,12 +2,12 @@
 setlocal
 
 rem =====================================================================
-rem  Monitor - levanta el dashboard local (server.ps1)
+rem  azlocal - levanta el dashboard local (server.ps1)
 rem
 rem  Uso:
-rem    start-monitor.bat                  puerto 8080 + abre el navegador
-rem    start-monitor.bat 9000             puerto 9000
-rem    start-monitor.bat 9000 nobrowser   sin abrir el navegador
+rem    start-azlocal.bat                  puerto 8080 + abre el navegador
+rem    start-azlocal.bat 9000             puerto 9000
+rem    start-azlocal.bat 9000 nobrowser   sin abrir el navegador
 rem
 rem  Requisito: 'az login' hecho previamente.
 rem =====================================================================
@@ -32,7 +32,7 @@ rem endpoints /api/* responden ok:false.
 where /q az || echo [aviso] No se encontro 'az' en el PATH.
 
 echo.
-echo   Monitor  ^|  http://localhost:%PORT%/
+echo   azlocal  ^|  http://localhost:%PORT%/
 echo   Motor    ^|  %PS%
 echo   Ctrl+C para detener.
 echo.
